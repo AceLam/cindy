@@ -109,7 +109,12 @@ for (const protocol of ['current', 'legacy']) test('Agent-Net web controller ope
     const streamId = randomUUID();
     const caller = 'web:transport-test';
     const events = [];
-    const disconnect = service.connect(caller, streamId, event => { events.push(event); return true; }, () => true);
+    const online = Promise.withResolvers();
+    const disconnect = service.connect(caller, streamId, event => {
+      events.push(event);
+      if (event.channel === push.STATUS_CHANGED && event.payload.status === 'online') online.resolve();
+      return true;
+    }, () => true);
     t.after(async () => {
       disconnect();
       await host.stop();
@@ -126,10 +131,7 @@ for (const protocol of ['current', 'legacy']) test('Agent-Net web controller ope
       return reply;
     }
     await host.setAgentNetEnabled(true);
-    await ask(op.GET_STATE);
-    const deadline = Date.now() + 6000;
-    while ((!primary || host.state().status !== 'online') && Date.now() < deadline)
-      await new Promise(resolve => setTimeout(resolve, 10));
+    if ((await ask(op.GET_STATE)).body.linkStatus !== 'online') await online.promise;
     assert.equal((await ask(op.GET_STATE)).body.linkStatus, 'online');
     assert.equal(host.state().enabled, false);
     assert.equal(primary.sent.find(f => f.kind === 'hello').payload.remoteControlEnabled, false);
@@ -152,6 +154,12 @@ for (const protocol of ['current', 'legacy']) test('Agent-Net web controller ope
     else primary.push({ kind: 'push', src: target.deviceId, dst: 'host', payload: { channel: 'maker:event', payload } });
     await new Promise(resolve => setImmediate(resolve));
     assert.ok(events.some(e => e.channel === push.REMOTE_PUSH && e.payload.deviceId === target.deviceId));
+    const start = events.length;
+    primary.push({ kind: 'link-close', src: target.deviceId, dst: 'host', payload: { reason: 'transport-timeout' } });
+    assert.deepEqual(events.slice(start).map(e => [e.channel, e.payload.deviceId]), [[push.PEER_LINK_RESET, target.deviceId]]);
+    assert.equal((await ask(op.OPEN_LINK)).status, 200);
+    assert.equal((await ask(op.SUBSCRIBE, { topics: ['session:a'] })).status, 200);
+    assert.deepEqual(await read(), { status: 200, body: [{ sessionId: 'a', content: 'sent by selected device' }] });
     primary.push({ kind: 'presence-changed', payload: { ...target, remoteControlEnabled: false } });
     assert.equal((await read()).status, 403);
     assert.notEqual((await ask(op.OPEN_LINK)).status, 200);
@@ -184,6 +192,10 @@ test('the picker merges authenticated Agent-Net presence with the same-account l
     ...options, onlyEncrypted: true, account() { assert.fail('Encrypted-only must not contact the legacy directory'); },
   });
   assert.deepEqual(encrypted.devices.map(d => d.deviceId), [target.deviceId, 'encrypted-only']);
+  let current = member;
+  const inFlight = readWebDeviceDirectory({ ...options, member: () => current });
+  current = { ...member };
+  await assert.rejects(inFlight, { code: 'DEVICE_LINK_NOT_CONNECTED' });
   member.directory = async () => { throw new Error('UNTRUSTED_DIRECTORY'); };
   await assert.rejects(readWebDeviceDirectory(options), { code: 'DEVICE_LINK_ACCESS_REVOKED' });
 });

@@ -4129,9 +4129,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         if (!webController.enabled()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Device Link is unavailable');
         if ((!onlinePeers.has(peer) || client.connectionFor(peer).getStatus() !== 'online') && !client.hasOfflineDirectPath(peer))
           throwIpcError('DEVICE_LINK_DEVICE_OFFLINE', 'Device is offline');
-        if (!isSameAccountDesktopAvailable(peer) || (readControlForGuardedRequest().agentNetOnlyEncrypted === true
-          && agentNet?.agentNetPeer(peer) !== 'online'))
+        if (!isSameAccountDesktopAvailable(peer))
           throwIpcError('DEVICE_LINK_ACCESS_REVOKED', 'Device control is unavailable');
+        if (readControlForGuardedRequest().agentNetOnlyEncrypted === true && agentNet?.agentNetPeer(peer) !== 'online')
+          throwIpcError('DEVICE_LINK_DEVICE_OFFLINE', 'Encrypted link is offline');
       };
       assertCurrent();
       async function open(check: () => void) {
@@ -4165,6 +4166,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     observe(listener: (event: WebDeviceEvent) => void) {
       let watching = true;
       const offStatus = client.onStatusChange(status => listener({ kind: 'status', status }));
+      const reset = (deviceId: string) => listener({ kind: 'reset', deviceId });
+      const offReset = client.onPeerTransportReset(({ deviceId }) => reset(deviceId));
+      const offRoute = client.onPeerRouteStateChanged(({ deviceId, state, connectionEpoch, linkGeneration }) => {
+        if (state !== 'offline' || client.hasOfflineDirectPath(deviceId)) return;
+        const connection = client.connectionFor(deviceId);
+        if (connectionEpoch === connection.getConnectionEpoch() && linkGeneration === connection.getPeerLinkGeneration(deviceId))
+          reset(deviceId);
+      });
       const offPresence = client.onPresenceChanged(({ deviceId, online, remoteControlEnabled, appVersion, platform }) => {
         if (!isScopedPeer(deviceId) && deviceId !== client.getSelfDeviceId())
           listener({ kind: 'presence', deviceId, online, remoteControlEnabled, appVersion, platform });
@@ -4173,7 +4182,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         if (!src || isScopedPeer(src) || src === client.getSelfDeviceId() || (dst && dst !== client.getSelfDeviceId())) return;
         if (kind === 'link-close') {
           const reason = (payload as LinkClosePayload | undefined)?.reason;
-          if (reason !== 'transport-timeout') listener({ kind: 'close', deviceId: src, revoked: reason === 'revoked' });
+          if (reason === 'transport-timeout') reset(src);
+          else listener({ kind: 'close', deviceId: src, revoked: reason === 'revoked' });
         } else if (kind === 'push' && typeof (payload as PushPayload | undefined)?.channel === 'string') {
           const push = payload as PushPayload;
           if (push.channel === DEVICE_LINK_PUSH.ACCESS_REVOKED) listener({ kind: 'close', deviceId: src, revoked: true });
@@ -4186,7 +4196,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         if (!watching) return;
         watching = false;
         webObservers--;
-        offStatus(); offPresence(); offFrame();
+        offStatus(); offReset(); offRoute(); offPresence(); offFrame();
       };
     },
   };

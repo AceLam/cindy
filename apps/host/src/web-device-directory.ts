@@ -28,7 +28,7 @@ export async function readWebDeviceDirectory(ports: Ports): Promise<List> {
   ]);
   guard.signal.throwIfAborted();
   guard.assertCurrent();
-  if (member !== ports.member()) throw new WebDeviceError('OWNER_CHANGED');
+  if (member !== ports.member()) throw new WebDeviceError('DEVICE_LINK_NOT_CONNECTED');
   if (encrypted.status === 'rejected') {
     const error = encrypted.reason;
     if (error?.status === 401 || error?.status === 403 || error?.code === 'DEVICE_REVOKED'

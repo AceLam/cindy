@@ -14,6 +14,7 @@ import { createWebViewer, type LoadViewerIce } from './web-device-viewer.js';
 export type WebDeviceEvent =
   | { kind: 'status'; status: string }
   | { kind: 'presence' } & Pick<PresenceSnapshot, 'deviceId' | 'online' | 'platform' | 'remoteControlEnabled' | 'appVersion'>
+  | { kind: 'reset'; deviceId: string }
   | { kind: 'close'; deviceId: string; revoked: boolean }
   | { kind: 'push'; deviceId: string; push: PushPayload };
 
@@ -144,6 +145,8 @@ export function createWebDeviceLink(ports: Ports) {
     if (event.kind === 'presence') {
       if (peer && (!event.online || !event.remoteControlEnabled)) release(binding, deviceId, peer);
       emit(push.PRESENCE_CHANGED, event);
+    } else if (event.kind === 'reset') {
+      if (peer) emit(push.PEER_LINK_RESET, { deviceId });
     } else if (event.kind === 'close') {
       if (peer) release(binding, deviceId, peer);
       emit(push.PEER_LINK_CLOSED, { deviceId, closeEpoch: ++stream.closeEpoch });

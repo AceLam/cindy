@@ -234,6 +234,29 @@ test('a lost peer keeps the selected task and draft, then restores subscriptions
   assert.equal(p.calls.filter(b => b.topics?.includes('session:' + task.id)).length, 2);
 });
 
+test('an idle tab refreshes after a transport reset even when presence stays online', async t => {
+  const timers = [];
+  const p = page(t, { timers });
+  await p.flush();
+  await p.click('.device-row');
+  p.type('.compose textarea', 'Still drafting');
+  p.update('device-link:peer-link-reset', { deviceId: 'device-b' });
+  await p.flush();
+  assert.equal(timers.length, 0);
+  p.update('device-link:peer-link-reset', { deviceId: device.deviceId });
+  p.update('device-link:peer-link-reset', { deviceId: device.deviceId });
+  await p.flush();
+  assert.equal(p.get('.columns').inert, true);
+  assert.deepEqual(timers.map(t => t.ms), [1000]);
+  timers.shift().run();
+  await p.flush();
+  assert.equal(p.get('.recovery').hidden, true);
+  assert.equal(p.get('.compose textarea').value, 'Still drafting');
+  assert.equal(p.calls.filter(c => c.method === 'device-link:open-link').length, 2);
+  assert.equal(p.calls.filter(c => c.channel === 'local-db:messages:list').length, 2);
+  assert.equal(p.calls.some(c => c.channel === 'maker:input:enqueue'), false);
+});
+
 test('a dropped browser stream uses a fresh id and never repeats a write without a receipt', async t => {
   const write = Promise.withResolvers();
   const p = page(t, { respond(body) {
