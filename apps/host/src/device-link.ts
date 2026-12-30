@@ -1,4 +1,11 @@
 import { captureTaskCopyReceiver } from './assembly/task-copy-receiver.js';
+import type { WebDeviceEvent } from './web-device-link.js';
+import { readWebDeviceDirectory } from './web-device-directory.js';
+import {
+  CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1, CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
+  CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1, CONTROLLER_CAPABILITY_UNSENT_INPUTS_V1,
+  CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, type PushPayload,
+} from '@cindy/device-link';
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 import { SETUP_SNAPSHOT_CHANNEL, SETUP_TRANSFER_CHANNEL, COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
   COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_TARGETS_CHANNEL, CREATE_SESSION_AND_ENQUEUE_CHANNEL, companionCloudCapsVersion, companionCloudReceiveVersion, isInFlightDeviceLinkError, parseCompanionCloudRemoteActionResult, parseCompanionCloudRemoteTargets } from '@cindy/device-link';
@@ -3759,6 +3766,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const setupWindows = new Map<AbortSignal, {
     pending: number; peers: Map<string, number>; release(): void;
   }>();
+  let webObservers = 0;
+  const webOutboundActive = () => webObservers > 0 && !closed && current() && !delegatedToDaemon
+    && !deps.profileHold?.() && deps.canRegister() && Boolean(agentNet?.active());
   function releaseSetupWindows() {
     for (const window of setupWindows.values()) window.release();
   }
@@ -3767,7 +3777,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const release = () => {
       signal.removeEventListener('abort', release);
       setupWindows.delete(signal);
-      if (!setupWindows.size && !closed && !settings.readDeviceLinkSettings().remoteControlEnabled) client.stop();
+      if (!setupWindows.size && !closed && !webOutboundActive() && !settings.readDeviceLinkSettings().remoteControlEnabled)
+        client.stop();
     };
     const window = setupWindows.get(signal) ?? { pending: 0, peers: new Map<string, number>(), release };
     if (!setupWindows.has(signal)) {
@@ -3845,20 +3856,22 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
     if (!value.remoteControlEnabled || !deps.canRegister()) {
       dispatch.dropAllControllers(client, 'toggle-off');
-      if (!setupWindows.size) {
-        client.stop();
-        agentNet?.close();
-      }
       releaseAppsInBackground();
-    } else {
-      client.start();
-      const agentNetActive = agentNet?.active() ?? false;
-      if (agentNetActive !== agentNetWasActive) {
-        agentNetWasActive = agentNetActive;
-        if (!agentNetActive) agentNet?.close();
-        if (deps.maintenance?.closed) deps.maintenance.invalidate();
-        client.restartConnection('agent-net-switch');
+      if (!webOutboundActive()) {
+        if (!setupWindows.size) {
+          client.stop();
+          agentNet?.close();
+        }
+        return;
       }
+    }
+    client.start();
+    const agentNetActive = agentNet?.active() ?? false;
+    if (agentNetActive !== agentNetWasActive) {
+      agentNetWasActive = agentNetActive;
+      if (!agentNetActive) agentNet?.close();
+      if (deps.maintenance?.closed) deps.maintenance.invalidate();
+      client.restartConnection('agent-net-switch');
     }
   };
   const offSettings = settings.onDeviceLinkSettingChanged(sync);
@@ -4058,7 +4071,128 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     };
   }
 
+  function isSameAccountDesktopAvailable(peerId: string): boolean {
+    const localSettings = settings.readDeviceLinkSettings();
+    const directAvailable = !delegatedToDaemon && client.hasOfflineDirectPath(peerId);
+    const directPeer = remotePluginDirectTargets.read(peerId, directAvailable);
+    const live = onlinePeers.has(peerId);
+    const platform = live ? (onlinePeers.get(peerId) ?? null) : (directPeer?.platform ?? null);
+    const app = live ? getControllerApp(peerId) : directPeer?.app;
+    if (
+      !current() || closed || !deps.canRegister() || Boolean(deps.profileHold?.())
+      || isScopedPeer(peerId) || isSharedTaskPeer(peerId) || peerId === client.getSelfDeviceId()
+      || !(live || directPeer) || !isDesktopPlatform(platform) || !isCindyApp(app)
+      || !(live ? remoteControlEnabledPeers.has(peerId) : Boolean(directPeer?.remoteControlEnabled))
+      || presenceDisabledPeers.has(peerId) || revokedByRemote.has(peerId)
+      || localSettings.revokedControllers.includes(peerId)
+      || localSettings.disabledControlDeviceIds.includes(peerId)
+      || client.isOutboundExplicitlyClosed(peerId)
+    ) {
+      return false;
+    }
+    if (delegatedToDaemon) {
+      return Boolean(
+        daemonEdgeStatus?.connected
+        && activeDaemonInboundBridge?.invokeOutbound
+        && activeDaemonInboundBridge?.openOutboundLink,
+      );
+    }
+    const connection = client.connectionFor(peerId);
+    return connection.getStatus() === 'online' || directAvailable;
+  }
+
+  const webCapabilities = [
+    CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1, CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
+    CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1, CONTROLLER_CAPABILITY_UNSENT_INPUTS_V1,
+    CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1,
+    CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+    CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
+  ];
+  const webController = {
+    enabled: () => current() && !closed && !delegatedToDaemon && deps.canRegister()
+      && !deps.profileHold?.() && Boolean(agentNet?.active()) && readControlForGuardedRequest().agentNetEnabled === true,
+    subscription: (topics: string[]) => ({ topics, controllerName: deviceName(), capabilities: webCapabilities }),
+    directory(guard: DeviceDirectoryReadGuard, account: Parameters<typeof readWebDeviceDirectory>[0]['account']) {
+      const settings = readControlForGuardedRequest();
+      return readWebDeviceDirectory({
+        guard, account, member: () => agentNet?.currentMember() ?? null,
+        onlyEncrypted: settings.agentNetOnlyEncrypted === true,
+        disabled: new Set([...settings.disabledControlDeviceIds, ...settings.revokedControllers]),
+      });
+    },
+    capture(peer: string) {
+      const accessCheck = captureSameAccountDeviceAccess(peer, true, true);
+      const revocation = sameAccountRevocation(peer);
+      const assertCurrent = () => {
+        accessCheck();
+        revocation.assert();
+        if (!webController.enabled()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Device Link is unavailable');
+        if ((!onlinePeers.has(peer) || client.connectionFor(peer).getStatus() !== 'online') && !client.hasOfflineDirectPath(peer))
+          throwIpcError('DEVICE_LINK_DEVICE_OFFLINE', 'Device is offline');
+        if (!isSameAccountDesktopAvailable(peer) || (readControlForGuardedRequest().agentNetOnlyEncrypted === true
+          && agentNet?.agentNetPeer(peer) !== 'online'))
+          throwIpcError('DEVICE_LINK_ACCESS_REVOKED', 'Device control is unavailable');
+      };
+      assertCurrent();
+      async function open(check: () => void) {
+        deps.maintenance?.assertAccepting();
+        const preSend = () => { assertCurrent(); check(); };
+        preSend();
+        const accepted = await client.openLink(peer, {
+          controllerName: deviceName(), protocolVersion: 1, appVersion: deps.version, capabilities: webCapabilities,
+        }, undefined, { preSend });
+        preSend();
+        acceptedLinks.record(peer, accepted.capabilities);
+        return accepted;
+      }
+      return {
+        assertCurrent, open,
+        async invoke(channel: string, args: unknown[], background: boolean, guard: DeviceDirectoryReadGuard) {
+          deps.maintenance?.assertAccepting();
+          const check = () => { guard.signal.throwIfAborted(); guard.assertCurrent(); assertCurrent(); };
+          const ready = () => !client.needsLinkRecovery(peer) && (client.isLinkReady(peer)
+            || (acceptedLinks.has(peer) && client.hasActiveOutboundLink?.(peer)));
+          check();
+          if (!ready()) await open(check);
+          check();
+          if (!ready()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Device link is not ready');
+          return trackOutboundInvoke(() => client.invoke(peer, { channel, args },
+            resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+            { preSend: check, beforeDispatch: check, background, noResultCache: true, cancelWhileQueued: guard.signal }));
+        },
+      };
+    },
+    observe(listener: (event: WebDeviceEvent) => void) {
+      let watching = true;
+      const offStatus = client.onStatusChange(status => listener({ kind: 'status', status }));
+      const offPresence = client.onPresenceChanged(({ deviceId, online, remoteControlEnabled, appVersion, platform }) => {
+        if (!isScopedPeer(deviceId) && deviceId !== client.getSelfDeviceId())
+          listener({ kind: 'presence', deviceId, online, remoteControlEnabled, appVersion, platform });
+      });
+      const offFrame = client.onFrame(({ src, dst, kind, payload }) => {
+        if (!src || isScopedPeer(src) || src === client.getSelfDeviceId() || (dst && dst !== client.getSelfDeviceId())) return;
+        if (kind === 'link-close') {
+          const reason = (payload as LinkClosePayload | undefined)?.reason;
+          if (reason !== 'transport-timeout') listener({ kind: 'close', deviceId: src, revoked: reason === 'revoked' });
+        } else if (kind === 'push' && typeof (payload as PushPayload | undefined)?.channel === 'string') {
+          const push = payload as PushPayload;
+          if (push.channel === DEVICE_LINK_PUSH.ACCESS_REVOKED) listener({ kind: 'close', deviceId: src, revoked: true });
+          else listener({ kind: 'push', deviceId: src, push });
+        }
+      });
+      webObservers++;
+      if (webObservers === 1 && webOutboundActive()) sync();
+      return () => {
+        if (!watching) return;
+        watching = false;
+        webObservers--;
+        offStatus(); offPresence(); offFrame();
+      };
+    },
+  };
+
   const runtime = {
+    webController,
     relay: {
       online: () => client.getStatus() === 'online',
       onChanged: (listener: () => void) => client.onStatusChange(() => listener()),
@@ -4282,35 +4416,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
       return taskCopyPeerAttachments.inspectPolicy(peerDeviceId);
     },
-    isRemotePluginTargetAvailable(peerId: string): boolean {
-      const localSettings = settings.readDeviceLinkSettings();
-      const directAvailable = !delegatedToDaemon && client.hasOfflineDirectPath(peerId);
-      const directPeer = remotePluginDirectTargets.read(peerId, directAvailable);
-      const live = onlinePeers.has(peerId);
-      const platform = live ? (onlinePeers.get(peerId) ?? null) : (directPeer?.platform ?? null);
-      const app = live ? getControllerApp(peerId) : directPeer?.app;
-      if (
-        !current() || closed || !deps.canRegister() || Boolean(deps.profileHold?.())
-        || isScopedPeer(peerId) || isSharedTaskPeer(peerId) || peerId === client.getSelfDeviceId()
-        || !(live || directPeer) || !isDesktopPlatform(platform) || !isCindyApp(app)
-        || !(live ? remoteControlEnabledPeers.has(peerId) : Boolean(directPeer?.remoteControlEnabled))
-        || presenceDisabledPeers.has(peerId) || revokedByRemote.has(peerId)
-        || localSettings.revokedControllers.includes(peerId)
-        || localSettings.disabledControlDeviceIds.includes(peerId)
-        || client.isOutboundExplicitlyClosed(peerId)
-      ) {
-        return false;
-      }
-      if (delegatedToDaemon) {
-        return Boolean(
-          daemonEdgeStatus?.connected
-          && activeDaemonInboundBridge?.invokeOutbound
-          && activeDaemonInboundBridge?.openOutboundLink,
-        );
-      }
-      const connection = client.connectionFor(peerId);
-      return connection.getStatus() === 'online' || directAvailable;
-    },
+    isRemotePluginTargetAvailable: isSameAccountDesktopAvailable,
     getRemoteLinkCloseEpoch: (deviceId: string) => remoteLinkCloseEpochs.get(deviceId) ?? 0,
     onRemoteLinkClosed(listener: (deviceId: string) => void): () => void {
       remoteLinkCloseListeners.add(listener);
@@ -4786,7 +4892,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       ) {
         return { ownerStamp: runtimeOwner, count: null, settled: false };
       }
-      const remoteActiveExpected = settings.readDeviceLinkSettings().remoteControlEnabled && deps.canRegister();
+      const remoteActiveExpected = (settings.readDeviceLinkSettings().remoteControlEnabled && deps.canRegister()) || webOutboundActive();
       if (delegatedToDaemon) {
         if (
           daemonEdgeStatus?.issue === 'revocation-unresolved'

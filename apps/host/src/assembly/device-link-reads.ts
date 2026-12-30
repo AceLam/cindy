@@ -16,7 +16,7 @@ declare module './family-ports.js' {
   }
 }
 
-function stoppedState() {
+export function stoppedState() {
   return {
     remoteControlEnabled: false,
     remoteTerminalEnabled: false,
@@ -31,7 +31,7 @@ function stoppedState() {
   };
 }
 
-function deviceView(device: Record<string, unknown>) {
+export function deviceView(device: Record<string, unknown>) {
   const info = device.deviceInfo && typeof device.deviceInfo === 'object' && !Array.isArray(device.deviceInfo)
     ? device.deviceInfo as Record<string, unknown>
     : null;

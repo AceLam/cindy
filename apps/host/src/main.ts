@@ -61,6 +61,7 @@ import { resolveAccountUser as readHostAccountUser } from './auth/resolve-accoun
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostEdgeRetirement } from './agent/remote-daemon-revocation.js';
 import { createHostDeviceLink } from './device-link.js';
+import { createWebDeviceLink } from './web-device-link.js';
 import { REMOTE_DAEMON_UPSTREAM_SUPERSEDED } from '../../remote-daemon/src/protocol.js';
 import {
   attachHostToRemoteDaemon,
@@ -5042,7 +5043,21 @@ const hostRelaunchActivity = createHostRelaunchActivity({
   logInfo: (message, fields) => hostLog.info(message, fields),
 });
 
+const webDeviceLink = process.env.CINDY_HOST_WEB_DEVICE_LINK === '1' ? createWebDeviceLink({
+  link: () => deviceLink,
+  signedIn: () => account.authenticated,
+  owner: () => account.authenticated && !authClosed && !hostWriteRefusal() ? readSessionOwnerStamp() : null,
+  ice: async peer => {
+    const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
+    const baseUrl = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
+    return baseUrl ? resolveDesktopVideoIceConfig(() => serverApi(remoteDesktopVideoIcePath(peer),
+      { baseUrl, timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, cache: 'no-store', redactErrorDetails: true }))
+      : { kind: 'stun' as const };
+  },
+}) : undefined;
+
 const serverDeps = {
+  webDeviceLink,
   migrationProgress, isStartupSettled: () => startupSettled,
   bots: createBotProfilesWebReads({ botDirectory, owner: getActiveDataOwnerPushStamp }),
   runtimePluginSettings,

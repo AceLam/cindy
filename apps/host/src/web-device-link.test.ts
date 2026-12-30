@@ -1,0 +1,427 @@
+import './boot-settings.ts';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import {
+  DEVICE_REMOTE_SETTINGS_CHANNEL, DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL, DL_REMOTE_TERMINAL_CHANNEL,
+  DL_REMOTE_TERMINAL_EVENT_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_DESKTOP_CHANNEL,
+  type InvokeResultPayload, type PushPayload,
+} from '@cindy/device-link';
+import { DEVICE_LINK_INVOKE as op, DEVICE_LINK_PUSH as push } from '../../desktop/src/shared/deviceLinkIpc.js';
+import { createWebDeviceLink, type WebDeviceEvent } from './web-device-link.js';
+import type { readWebDeviceDirectory } from './web-device-directory.js';
+import { createEventHub } from './events.mjs';
+import { createHostServer } from './server.mjs';
+import { createWebAuth } from './web-auth.mjs';
+import { buildWebShim } from './web-client-build.mjs';
+import type { DeviceDirectoryReadGuard } from './server-api.js';
+
+const deviceId = 'test-desktop';
+const initial = { dataOwnerId: 'test-account', ownerGeneration: 4 };
+const state = {
+  remoteControlEnabled: true, keepAwake: false, linkStatus: 'online' as const, connectionIssue: null,
+  standby: false, controlledBy: [], revokedControllers: [], disabledControlDeviceIds: [], unresponsiveDeviceIds: [],
+};
+const device = {
+  deviceId, name: 'Computer', platform: 'linux', app: 'cindy', appVersion: '0.1.216',
+  lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true,
+  remoteDesktopEnabled: true, isSelf: false,
+};
+type Call = { channel: string; args: unknown[]; background: boolean };
+type ResponseBody = { error?: string; message?: string; [key: string]: unknown };
+type RequestBody = Record<string, unknown>;
+
+function fixture() {
+  const observers = new Set<(event: WebDeviceEvent) => void>();
+  const calls: Call[] = [];
+  const context = {
+    calls, observers, owner: { ...initial }, enabled: true, revoked: false, holds: 0, current: true,
+    respond: async (_call: Call, _guard: DeviceDirectoryReadGuard): Promise<InvokeResultPayload> =>
+      ({ ok: true, result: { ok: true } }),
+    emit(event: WebDeviceEvent) { for (const send of observers) send(event); },
+    push(event: PushPayload, id = deviceId) { context.emit({ kind: 'push', deviceId: id, push: event }); },
+  };
+  const link = {
+    getSelfDeviceId: () => 'self',
+    desktopState: () => ({ ...state, revokedControllers: ['local-private-id'] }),
+    listAccountDevices: async () => ({ devices: [{ ...device, extra: 'private' }, { ...device, deviceId: 'self', isSelf: true },
+      { ...device, deviceId: 'phone', platform: 'ios' }, { ...device, deviceId: 'other', app: 'other' }], accountDirectory: true as const }),
+    webController: {
+      enabled: () => context.enabled,
+      directory: (_guard: DeviceDirectoryReadGuard, read: Parameters<typeof readWebDeviceDirectory>[0]['account']) => read(),
+      subscription: (topics: string[]) => ({ topics, controllerName: 'Host', capabilities: [] as string[] }),
+      observe(listener: (event: WebDeviceEvent) => void) {
+        observers.add(listener);
+        return () => { observers.delete(listener); };
+      },
+      capture(id: string) {
+        const epoch = context.holds;
+        function assertCurrent() {
+          if (context.revoked || epoch !== context.holds || id !== deviceId)
+            throw Object.assign(new Error('sensitive message'), { code: 'DEVICE_LINK_ACCESS_REVOKED' });
+        }
+        assertCurrent();
+        return {
+          assertCurrent,
+          async open(check: () => void) {
+            check();
+            return { appVersion: device.appVersion, allowlistHash: 'hash', capabilities: ['test'] };
+          },
+          async invoke(channel: string, args: unknown[], background: boolean, guard: DeviceDirectoryReadGuard) {
+            guard.assertCurrent();
+            const call = { channel, args, background };
+            calls.push(call);
+            return context.respond(call, guard);
+          },
+        };
+      },
+    },
+  };
+  const service = createWebDeviceLink({ owner: () => context.owner, link: () => context.current ? link : null });
+  function tab(caller = 'web:paired', streamId = randomUUID()) {
+    const events: { channel: string; payload: unknown }[] = [];
+    const active = { valid: true };
+    const authorized = () => active.valid;
+    const disconnect = service.connect(caller, streamId, event => { events.push(event); return true; }, authorized);
+    async function request(method: string, fields: RequestBody = {}) {
+      let response!: { status: number; body: ResponseBody };
+      await service.request({
+        caller, body: { streamId, ownerStamp: initial, method, deviceId, ...fields },
+        signal: new AbortController().signal, authorized,
+        deliver(status, body) { response = { status, body: body as ResponseBody }; },
+      });
+      return response;
+    }
+    return { events, request, streamId, active, disconnect,
+      invoke: (channel: string, args: unknown[] = []) => request(op.INVOKE, { channel, args }) };
+  }
+  return { context, service, tab };
+}
+
+test('a paired browser reads the live state, directory, handshake and device channels', async () => {
+  const { context, tab } = fixture();
+  const page = tab();
+  assert.deepEqual((await page.request(op.GET_STATE)).body, { ...state, remoteControlEnabled: false, remoteTerminalEnabled: false });
+  assert.deepEqual((await page.request(op.LIST_DEVICES)).body, { devices: [device], accountDirectory: true });
+  assert.equal((await page.request(op.OPEN_LINK)).body.appVersion, device.appVersion);
+  const operations: [string, unknown[]][] = [
+    ['local-db:sessions:list', [200, 'active']], ['local-db:sessions:get', ['s1']],
+    ['local-db:messages:list', ['s1', { limit: 20 }]], ['maker:input:enqueue', ['s1', { text: 'Hello', clientId: 'test' }]],
+    ['maker:input:stop', ['s1']], [DEVICE_REMOTE_SETTINGS_CHANNEL, [{ op: 'open' }]],
+    ['file-browser:remote-op', [{ op: 'list' }]], ['maker:schedule:list', []],
+  ];
+  for (const [channel, args] of operations) {
+    assert.equal((await page.invoke(channel, args)).status, 200, channel);
+    assert.deepEqual(context.calls.at(-1), { channel, args, background: false });
+  }
+  context.enabled = false;
+  assert.equal((await page.request(op.GET_STATE)).body.linkStatus, 'stopped');
+  assert.equal((await page.invoke('maker:input:stop')).body.error, 'DEVICE_LINK_NOT_CONNECTED');
+  assert.equal(context.observers.size, 0);
+});
+
+test('Host control, arbitrary IPC, self, inactive streams and forged subscriptions are refused', async () => {
+  const { context, tab } = fixture();
+  const first = tab();
+  const second = tab('web:other');
+  assert.equal((await first.invoke('local-db:sessions:list')).status, 403);
+  assert.equal((await first.request(op.OPEN_LINK)).status, 200);
+  assert.equal((await first.request(op.INVOKE, { deviceId: 'other', channel: 'maker:input:stop', args: ['s1'] })).status, 403);
+  for (const channel of ['host:stop', 'auth:logout', 'shell:open', 'device-link:invoke', DL_SUBSCRIBE_CHANNEL,
+    DL_UNSUBSCRIBE_CHANNEL, 'device-link:plugin-oauth:v3', 'maker:mcp-apps:v1']) {
+    assert.equal((await first.invoke(channel)).status, 403, channel);
+  }
+  assert.equal((await first.request(op.OPEN_LINK, { deviceId: 'self' })).status, 400);
+  assert.equal((await first.request(op.OPEN_LINK, { deviceId: 'other' })).status, 403);
+  assert.equal((await first.request(op.SUBSCRIBE, { topics: ['*'] })).status, 400);
+  assert.equal((await second.request(op.GET_STATE, { streamId: first.streamId })).status, 403);
+  assert.equal((await first.request(op.GET_STATE, { ownerStamp: { ...initial, ownerGeneration: 0 } })).status, 409);
+  first.disconnect?.();
+  assert.equal((await first.request(op.GET_STATE)).status, 403);
+  assert.equal(context.calls.length, 0);
+});
+
+test('loss of pairing, account, device or runtime invalidates both dispatch and delivery', async () => {
+  for (const kind of ['pairing', 'owner', 'generation', 'revocation', 'hold', 'link', 'closed']) {
+    const { context, tab } = fixture();
+    const page = tab();
+    await page.request(op.OPEN_LINK);
+    context.respond = async (_call, guard) => {
+      if (kind === 'pairing') page.active.valid = false;
+      if (kind === 'owner') context.owner.dataOwnerId = 'next';
+      if (kind === 'generation') context.owner.ownerGeneration++;
+      if (kind === 'revocation') context.revoked = true;
+      if (kind === 'hold') context.holds++;
+      if (kind === 'link') context.current = false;
+      if (kind === 'closed') page.disconnect?.();
+      assert.throws(guard.assertCurrent);
+      return { ok: true, result: { text: 'sensitive message' } };
+    };
+    const reply = await page.invoke('local-db:messages:list', ['s1']);
+    assert.notEqual(reply.status, 200, kind);
+    assert.doesNotMatch(JSON.stringify(reply), /sensitive/);
+  }
+});
+
+test('private pushes use the live subscription and the last subscriber releases each topic', async () => {
+  const { context, tab } = fixture();
+  const first = tab();
+  const second = tab();
+  await first.request(op.OPEN_LINK);
+  await second.request(op.OPEN_LINK);
+  await first.request(op.SUBSCRIBE, { topics: ['sessions', 'session:s1'] });
+  await second.request(op.SUBSCRIBE, { topics: ['session:s1'] });
+  const event = { channel: 'maker:event', payload: { sessionId: 's1', event: 'answer' }, ownerStamp: initial };
+  context.push(event, 'other');
+  context.push({ ...event, ownerStamp: { ...initial, dataOwnerId: 'foreign' } });
+  context.push({ ...event, channel: 'host:secret' });
+  context.push({ ...event, payload: { sessionId: 's2' } });
+  assert.equal(first.events.length, 0);
+  context.push(event);
+  assert.equal(first.events[0].channel, push.REMOTE_PUSH);
+  assert.deepEqual(first.events[0].payload, { deviceId, ...event });
+  assert.equal(second.events.length, 1);
+  await first.request(op.UNSUBSCRIBE, { topics: ['session:s1'] });
+  assert.equal(context.calls.length, 2);
+  context.push(event);
+  assert.equal(first.events.length, 1);
+  assert.equal(second.events.length, 2);
+  first.disconnect?.();
+  second.disconnect?.();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(context.calls.slice(2).map(call => [call.channel, call.args]), [
+    [DL_UNSUBSCRIBE_CHANNEL, [{ topics: ['sessions'] }]], [DL_UNSUBSCRIBE_CHANNEL, [{ topics: ['session:s1'] }]],
+  ]);
+  assert.equal(context.observers.size, 0);
+});
+
+test('automatic approval is tied to the live operation and never trusts a browser-supplied request id', async () => {
+  const { context, tab } = fixture();
+  const page = tab();
+  await page.request(op.OPEN_LINK);
+  const operationId = 'test-operation';
+  const confirmation = { requestId: 'from-target', kind: 'install', name: 'Example' };
+  context.respond = async ({ channel, args }) => {
+    assert.equal(channel, REMOTE_RESOURCE_INVOKE_CHANNEL);
+    const { input, actionId } = args[0] as { input: unknown; actionId: string };
+    if (actionId === 'management:operation') {
+      assert.deepEqual(input, { operationId });
+      return { ok: true, result: { result: { operationId, phase: 'confirmation', confirmation } } };
+    }
+    assert.equal(actionId, 'management:answer');
+    assert.deepEqual(input, { operationId, requestId: confirmation.requestId, accepted: true });
+    return { ok: true, result: { result: { operationId, phase: 'succeeded' } } };
+  };
+  const forged = { actionId: 'management:answer', collectionId: 'skills', input: { accepted: true } };
+  assert.equal((await page.invoke(REMOTE_RESOURCE_INVOKE_CHANNEL, [forged])).status, 403);
+  const result = await page.request('device-link:confirm-skill-mutation', { operationId, requestId: 'untrusted' });
+  assert.deepEqual(result.body, { operationId, phase: 'succeeded' });
+  assert.equal(context.calls.length, 2);
+});
+
+test('closing a page returns only its own remote viewer lease', async () => {
+  const { context, tab } = fixture();
+  const page = tab();
+  const other = tab();
+  await page.request(op.OPEN_LINK);
+  await other.request(op.OPEN_LINK);
+  const start = { op: 'start', displayId: 'display-1', control: true };
+  const lease = 'screen-lease-1';
+  context.respond = async ({ args }) => {
+    const message = args[0] as { op: string };
+    if (message.op === 'start') return { ok: true, result: { lease, controlling: true } };
+    return { ok: true, result: { platform: 'linux', displays: [{ id: start.displayId }] } };
+  };
+  assert.equal((await page.invoke(REMOTE_DESKTOP_CHANNEL, [start])).status, 403);
+  const state = await page.request('web-viewer', { action: 'state', name: device.name });
+  assert.equal(state.body.active, true);
+  const generation = state.body.generation;
+  const request = (value: unknown) => page.request('web-viewer', { action: 'request', generation, value });
+  assert.equal((await request({ op: 'capabilities' })).body.ok, true);
+  assert.equal((await request(start)).body.ok, true);
+  assert.equal((await request({ op: 'heartbeat', lease: 'wrong-lease' })).body.ok, false);
+  assert.equal((await request({ op: 'heartbeat', lease })).body.ok, true);
+  const mismatch = await other.request('web-viewer', { action: 'request', generation, value: { op: 'heartbeat', lease } });
+  assert.notEqual(mismatch.status, 200);
+  page.disconnect?.();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(context.calls.at(-1)?.args, [{ op: 'stop', lease }]);
+});
+
+const opened = {
+  version: 1, sessionId: 'test-terminal', generation: 'run1', shellId: 'bash', shellDisplayName: 'bash',
+  pid: 1, cwd: '/test', cols: 80, rows: 24, cursor: 0, status: 'running', exit: null, reattached: false,
+};
+
+test('terminal input and output are isolated by tab, device, session and terminal generation', async () => {
+  const { context, tab } = fixture();
+  const page = tab();
+  const other = tab();
+  await page.request(op.OPEN_LINK);
+  await other.request(op.OPEN_LINK);
+  context.respond = async () => ({ ok: true, result: opened });
+  assert.equal((await page.invoke(DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'open' }])).status, 200);
+  const write = { op: 'write', sessionId: opened.sessionId, data: 'x' };
+  assert.equal((await other.invoke(DL_REMOTE_TERMINAL_CHANNEL, [write])).status, 403);
+  assert.equal((await page.invoke(DL_REMOTE_TERMINAL_CHANNEL, [write])).status, 200);
+  const payload = { sessionId: opened.sessionId, generation: 'run1', event: { type: 'data', seq: 1, chunk: 'x' } };
+  context.push({ channel: DL_REMOTE_TERMINAL_EVENT_CHANNEL, payload: { ...payload, generation: 'run0' } });
+  context.push({ channel: DL_REMOTE_TERMINAL_EVENT_CHANNEL, payload });
+  assert.deepEqual(other.events, []);
+  assert.equal(page.events.length, 1);
+  assert.equal(page.events[0].channel, DL_REMOTE_TERMINAL_EVENT_CHANNEL);
+  page.disconnect?.();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(context.calls.at(-1)?.args, [{ op: 'close', sessionId: opened.sessionId }]);
+});
+
+test('delivery never retries a remote write or echoes a peer diagnostic', async () => {
+  const { context, tab } = fixture();
+  const page = tab();
+  await page.request(op.OPEN_LINK);
+  context.respond = async () => ({ ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'private error' } });
+  const reply = await page.invoke('maker:input:enqueue', ['s1', { text: 'message', clientId: 'test' }]);
+  assert.equal(context.calls.length, 1);
+  assert.equal(reply.body.error, 'DEVICE_LINK_TIMEOUT');
+  assert.doesNotMatch(JSON.stringify(reply), /private error/);
+});
+
+async function host(t: TestContext, remote = true) {
+  const { context, service } = fixture();
+  const webAuth = createWebAuth();
+  const events = createEventHub();
+  const webDir = fs.mkdtempSync(path.join(os.tmpdir(), 'web-device-login-'));
+  fs.writeFileSync(path.join(webDir, 'index.html'), '<html><head></head><body>Original renderer</body></html>');
+  t.after(() => fs.rmSync(webDir, { recursive: true, force: true }));
+  const server = createHostServer({
+    token: 'test-token', webAuth, events, readSessionOwnerStamp: () => context.owner,
+    webDeviceLink: remote ? service : undefined, bootValues: { sidebar: { text: 'local-only-sidebar' },
+      auth: { user: { id: initial.dataOwnerId }, ownerId: initial.dataOwnerId } },
+    webDir, shimPath: fileURLToPath(new URL('../../web/shim.js', import.meta.url)),
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing server');
+  const origin = 'http://127.0.0.1:' + address.port;
+  const cookie = 'cindy_host_web=' + webAuth.exchange(webAuth.pair());
+  const headers = { origin, cookie, 'content-type': 'application/json' };
+  return { context, webAuth, events, origin, headers, cookie };
+}
+
+test('the opt-in page keeps sign-in intact and excludes local Host data after authentication', async t => {
+  for (const remote of [true, false]) {
+    const { origin, headers, context } = await host(t, remote);
+    const get = (path: string) => fetch(origin + path, { headers: { ...headers, 'sec-fetch-site': 'same-origin' } });
+    const entry = async () => (await get('/')).text();
+    const boot = async () => (await get('/boot.js')).text();
+    assert.match(await entry(), remote ? /id="cindy-device-page"/ : /Original renderer/);
+    assert.equal((await boot()).includes('local-only-sidebar'), !remote);
+    assert.equal((await boot()).includes('webDeviceLink'), remote);
+    if (remote) {
+      for (const path of ['/sessions', '/sessions/id', '/plugins', '/api/sessions/list', '/api/ipc/local-db:messages:list']) {
+        const result = await fetch(origin + path, { headers, method: path.startsWith('/api/') ? 'POST' : 'GET' });
+        assert.equal(result.status, 403, path);
+      }
+      const native = await fetch(origin + '/boot.js', { headers: { authorization: 'Bearer test-token' } });
+      assert.match(await native.text(), /local-only-sidebar/);
+      assert.match(await (await get('/?deviceTerminal=1&deviceTab=' + randomUUID())).text(), /Original renderer/);
+      context.owner.dataOwnerId = '';
+      assert.match(await entry(), /Original renderer/);
+      assert.match(await boot(), /webDeviceLogin/);
+    } else {
+      assert.equal((await fetch(origin + '/api/web-device-link', { method: 'POST', headers, body: '{}' })).status, 404);
+    }
+  }
+});
+
+test('neither live nor replayed local task events reach the remote browser', { timeout: 5000 }, async t => {
+  const { events, origin, headers } = await host(t);
+  const local = () => events.publish({ type: 'message_created', sessionId: 'local-task', message: { id: 'local-message' }, ownerStamp: initial });
+  local();
+  const response = await fetch(origin + '/events?protocol=2&since=0', { headers, signal: AbortSignal.timeout(4000) });
+  const reader = response.body!.getReader();
+  const fence = local();
+  let eventsText = '';
+  try {
+    while (!eventsText.includes('"seq":' + fence.seq)) {
+      const { value, done } = await reader.read();
+      assert.equal(done, false);
+      eventsText += new TextDecoder().decode(value);
+    }
+    assert.match(eventsText, /host_event_hidden/);
+    assert.doesNotMatch(eventsText, /local-task|local-message/);
+  } finally { await reader.cancel(); }
+});
+
+test('only a paired, same-origin browser with a live stream can dispatch from HTTP', async t => {
+  const { context, webAuth, origin, headers, cookie } = await host(t);
+  const streamId = randomUUID();
+  const body = JSON.stringify({ streamId, method: op.OPEN_LINK, deviceId, ownerStamp: initial });
+  const call = (headers: Record<string, string>) => fetch(origin + '/api/web-device-link', { method: 'POST', headers, body });
+  assert.equal((await call({})).status, 401);
+  assert.equal((await call({ authorization: 'Bearer test-token' })).status, 403);
+  assert.equal((await call({ ...headers, origin: 'https://example.org' })).status, 403);
+  assert.equal((await call(headers)).status, 403);
+  const response = await fetch(origin + '/events?protocol=2&webDeviceLink=' + streamId, { headers: { cookie } });
+  assert.equal(response.status, 200);
+  assert.equal((await call(headers)).status, 200);
+  assert.equal((await call({ ...headers, cookie: 'cindy_host_web=' + webAuth.exchange(webAuth.pair()) })).status, 403);
+  assert.equal((await call({ ...headers, 'sec-fetch-site': 'cross-site' })).status, 403);
+  assert.equal((await call({ cookie, origin })).status, 403);
+  webAuth.clear();
+  assert.equal((await call(headers)).status, 401);
+  assert.equal(context.observers.size, 0);
+  await response.body?.cancel();
+});
+
+test('the shipped browser bridge opens a live connection, reads, writes and receives private events', { timeout: 20_000 }, async t => {
+  const { context, events, origin, headers, cookie } = await host(t);
+  const listeners = new Map<string, (event: { persisted: boolean }) => void>();
+  const window = {
+    crypto: { randomUUID },
+    addEventListener(name: string, cb: (e: { persisted: boolean }) => void) { listeners.set(name, cb); },
+  } as unknown as Window & { __hostEvents?: unknown[]; __cindyErrors?: unknown[] };
+  const boot = await (await fetch(origin + '/boot.js', { headers: { cookie, 'sec-fetch-site': 'same-origin' } })).text();
+  const script = await buildWebShim(fileURLToPath(new URL('../../web/shim.js', import.meta.url)));
+  const page = vm.createContext({
+    window, navigator: { language: 'en', platform: 'test', clipboard: { writeText() {} } },
+    document: { createElement: () => ({ dataset: {} }), head: { appendChild() {} } },
+    location: { href: origin + '/' }, console, TextDecoder, TextEncoder, AbortController, URL, URLSearchParams, setTimeout, clearTimeout,
+    fetch: async (path: string, options: RequestInit) => {
+      if (path === '/api/auth/state') return Response.json({ authenticated: true, user: { id: initial.dataOwnerId }, ...initial });
+      if (!path.startsWith('/events') && path !== '/api/web-device-link') return Response.json([]);
+      return fetch(origin + path, { ...options, headers });
+    },
+  });
+  t.after(() => listeners.get('pagehide')?.({ persisted: false }));
+  vm.runInContext(boot + '\n' + script, page);
+  const api = window.electronAPI.deviceLink;
+  await new Promise<void>(resolve => {
+    const off = api.onStatusChanged(value => { if (value.status === 'online') { off(); resolve(); } });
+  });
+  assert.equal((await api.getState()).linkStatus, 'online');
+  assert.equal((await api.listDevices()).devices[0].name, device.name);
+  await api.openLink(deviceId);
+  await api.subscribe(deviceId, ['session:s1']);
+  context.respond = async ({ channel }) => ({ ok: true, result: channel === 'local-db:messages:list'
+    ? [{ sessionId: 's1', content: 'hello' }] : { accepted: true } });
+  const result = await api.invoke(deviceId, 'local-db:messages:list', ['s1', { limit: 50 }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), [{ sessionId: 's1', content: 'hello' }]);
+  await api.invoke(deviceId, 'maker:input:enqueue', ['s1', { text: 'question', clientId: 'a1' }]);
+  const next = new Promise<unknown>(resolve => api.onRemotePush((message, stamp) => resolve({ message, stamp })));
+  const event = { channel: 'maker:event', payload: { sessionId: 's1', text: 'answer' }, ownerStamp: initial };
+  context.push(event);
+  assert.deepEqual(JSON.parse(JSON.stringify(await next)), { message: { deviceId, ...event }, stamp: initial });
+  assert.doesNotMatch(JSON.stringify(window.__hostEvents ?? []), /answer/);
+  assert.doesNotMatch(JSON.stringify(events.getEventsSince(0)), /answer/);
+  await api.unsubscribe(deviceId, ['session:s1']);
+  await api.closeLink(deviceId);
+  assert.equal(context.calls.filter(call => call.channel === 'maker:input:enqueue').length, 1);
+  assert.equal(window.__cindyErrors?.length, 0);
+});

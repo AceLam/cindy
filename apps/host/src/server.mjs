@@ -130,8 +130,14 @@ const HOST_WEB_APP_CSP = [
   "form-action 'self'",
 ].join('; ');
 
-function serializeBootScript(deps) {
-  const boot = JSON.stringify(typeof deps.bootValues === 'function' ? deps.bootValues() : (deps.bootValues ?? {}))
+const DEVICE_PAGE = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="light dark"><title>Cindy</title><script src="/boot.js"></script><script defer src="/shim.js"></script></head><body><main id="cindy-device-page"></main></body></html>';
+
+function serializeBootScript(deps, remoteBrowser) {
+  const values = typeof deps.bootValues === 'function' ? deps.bootValues() : (deps.bootValues ?? {});
+  const { auth, appVersion, platform, locale, osRelease } = values;
+  const boot = JSON.stringify(remoteBrowser && deps.webDeviceLink.signedIn()
+    ? { webDeviceLink: true, auth, appVersion, platform, locale, osRelease }
+    : remoteBrowser ? { ...values, webDeviceLogin: true } : values)
     .replace(/</g, '\\u003c')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
@@ -404,7 +410,10 @@ export function createHostServer(input) {
   let authDrain;
   const ownerRequestUnavailable = () => stopping || ownerPaused || !!logoutFlight || deps.isOwnerReady?.() === false;
   const cancelPendingAuth = () => authDrain ??= Promise.resolve().then(() => deps.cancelPendingAuth?.());
-  const unsubscribeSessions = deps.webAuth.onSessionRevoke?.(caller => deps.releaseAuthCaller?.(caller));
+  const unsubscribeSessions = deps.webAuth.onSessionRevoke?.(caller => {
+    deps.webDeviceLink?.revoke(caller);
+    deps.releaseAuthCaller?.(caller);
+  });
   const unsubscribeWindowKey = deps.onNativeWindowKeyChange?.(() => {
     for (const stream of documentStreams.values()) stream.checkWindowKey?.();
   });
@@ -490,6 +499,15 @@ export function createHostServer(input) {
       response.setHeader('x-content-type-options', 'nosniff');
       response.setHeader('x-frame-options', 'DENY');
       if (!isLoopbackRequest(request)) { send(response, 403, { error: 'origin_not_allowed' }); return; }
+      const remoteBrowser = !!deps.webDeviceLink && !isAuthorized(request.headers.authorization, deps.token)
+        && deps.webAuth.accepts(request.headers.cookie);
+      if (remoteBrowser && deps.webDeviceLink.signedIn()
+          && !['/', '/boot.js', '/shim.js', '/events', '/connect', '/connect.js', '/web/session',
+        '/api/web-device-link', '/api/auth/state', '/api/auth/refresh', '/api/auth/logout'].includes(url.pathname)
+          && !url.pathname.startsWith('/assets/')) {
+        send(response, 403, { error: 'PERMISSION_DENIED', message: 'Local Host data is unavailable in remote mode' });
+        return;
+      }
       const expectedInstance = request.headers['x-cindy-host-instance'];
       if (expectedInstance !== undefined) {
         if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
@@ -845,13 +863,22 @@ export function createHostServer(input) {
           'cross-origin-resource-policy': 'same-origin',
           'vary': 'Sec-Fetch-Site, Origin, Cookie',
         });
-        response.end(request.method === 'HEAD' ? undefined : serializeBootScript(deps));
+        response.end(request.method === 'HEAD' ? undefined : serializeBootScript(deps, remoteBrowser));
         return;
       }
       if ((request.method === 'GET' || request.method === 'HEAD')
         && (url.pathname === '/' || url.pathname === '/shim.js' || url.pathname.startsWith('/assets/'))) {
         const webRoot = readWebRoot();
         if (webRoot) {
+          if (remoteBrowser && url.pathname === '/' && deps.webDeviceLink.signedIn()
+              && !['deviceTerminal', 'remoteDesktopViewer'].some(key => url.searchParams.get(key) === '1' && url.searchParams.has('deviceTab'))) {
+            response.writeHead(200, {
+              'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
+              'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            });
+            response.end(request.method === 'HEAD' ? undefined : DEVICE_PAGE);
+            return;
+          }
           if (url.pathname === '/shim.js') {
             if (!deps.shimPath || !fs.existsSync(deps.shimPath)) {
               send(response, 404, { error: 'shim_missing' });
@@ -899,6 +926,28 @@ export function createHostServer(input) {
         }
         const caller = deps.webAuth.caller?.(request.headers.cookie)
           ?? (isAuthorized(request.headers.authorization, deps.token) ? `local-api:${deps.instanceId}` : null);
+        if (url.pathname === '/api/web-device-link') {
+          if (!deps.webDeviceLink) { send(response, 404, { error: 'not_found' }); return; }
+          if (!caller?.startsWith('web:') || request.headers.authorization || !request.headers.origin
+              || (request.headers['sec-fetch-site'] && request.headers['sec-fetch-site'] !== 'same-origin')
+              || !/^application\/json(?:;|$)/i.test(request.headers['content-type'] ?? '')) {
+            send(response, 403, { error: 'PERMISSION_DENIED', message: 'A paired browser is required' });
+            return;
+          }
+          const lifetime = new AbortController();
+          response.once('close', () => lifetime.abort());
+          const authorized = () => !response.destroyed && !response.writableEnded && !ownerRequestUnavailable()
+            && ingressOwnerDrain === ownerDrainGeneration && deps.webAuth.caller(request.headers.cookie) === caller;
+          await deps.webDeviceLink.request({
+            caller, body, signal: lifetime.signal, authorized,
+            deliver(status, reply) {
+              if (response.destroyed || response.writableEnded) return;
+              if (!authorized()) { send(response, 403, { error: 'PERMISSION_DENIED', message: 'Browser access expired' }); return; }
+              send(response, status, reply);
+            },
+          });
+          return;
+        }
         if (url.pathname.startsWith(HOST_IPC_PATH_PREFIX)) {
           if (!deps.ipcRoute) { send(response, 404, { error: 'not_found' }); return; }
           let channel;
@@ -1105,6 +1154,11 @@ export function createHostServer(input) {
         const regionalSlot = Symbol();
         const pendingRegional = new Map();
         const writeEvent = (hostEvent, live = false) => {
+          if (remoteBrowser && deps.webDeviceLink.signedIn() && hostEvent.type !== 'auth_changed') {
+            if (Number.isSafeInteger(hostEvent.seq))
+              response.write('data: ' + JSON.stringify({ type: 'host_event_hidden', seq: hostEvent.seq }) + '\n\n');
+            return;
+          }
           const event = native ? hostEvent : webRosterEvent(hostEvent);
           if (live && event[regionalSlot]) {
             const pending = pendingRegional.get(event[regionalSlot]);
@@ -1206,6 +1260,20 @@ export function createHostServer(input) {
         });
         const confirmationCaller = deps.webAuth.caller?.(request.headers.cookie)
           ?? (isAuthorized(request.headers.authorization, deps.token) ? `local-api:${deps.instanceId}` : null);
+        if (deps.webDeviceLink && versioned && !native && confirmationCaller?.startsWith('web:')
+            && !request.headers.authorization && url.searchParams.has('webDeviceLink')) {
+          const id = url.searchParams.get('webDeviceLink');
+          const authorized = () => !response.writableEnded && !response.destroyed && !ownerRequestUnavailable()
+            && deps.webAuth.caller(request.headers.cookie) === confirmationCaller;
+          const disconnect = deps.webDeviceLink.connect(confirmationCaller, id, event => {
+            if (!authorized()) return false;
+            if (response.writableLength > HOST_PROMPT_BUFFER_BYTES) { response.end(); return false; }
+            response.write('data: ' + JSON.stringify({ type: 'host_device_link', streamId: id, ...event }) + '\n\n');
+            response.flush?.();
+            return true;
+          }, authorized);
+          if (disconnect) response.once('close', disconnect);
+        }
         const sendPrompt = event => {
           if (response.writableEnded || response.destroyed || response.writableLength > HOST_PROMPT_BUFFER_BYTES || !isWebAuthorized(request, deps)) return false;
           const written = response.write(`data: ${JSON.stringify({ type: 'host_prompt', channel: event.channel, payload: event.payload })}\n\n`);
@@ -1214,7 +1282,7 @@ export function createHostServer(input) {
             (event.channel === 'ghosts:live-screen-view' && event.payload?.retire === true) || event.channel === 'plugin-ui:action';
         };
         const pluginUiFrames = versioned && url.searchParams.get('pluginUi') === '1' && isTrustedNativeClient();
-        const disconnectController = confirmationCaller && versioned && url.searchParams.get('confirmations') === '1'
+        const disconnectController = !remoteBrowser && confirmationCaller && versioned && url.searchParams.get('confirmations') === '1'
           ? deps.connectController?.(confirmationCaller, sendPrompt) : undefined;
         if (connected && disconnectController?.registerDocument && requestedOwner && Number.isSafeInteger(requestedGeneration)) {
           const controller = new AbortController();

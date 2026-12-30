@@ -253,6 +253,7 @@ function bindWallpaperProgress(port: WallpaperPort, lifetime: AbortSignal, heade
 export function startHostEventStream(input: {
   wallpaperProgress?: WallpaperPort;
   confirmations?: boolean;
+  webDeviceLink?: () => string;
   nativeSkillProgress?: boolean;
   pluginUi?: boolean;
   projectSearch?: boolean;
@@ -304,6 +305,8 @@ export function startHostEventStream(input: {
       const query = new URLSearchParams({ protocol: '2' });
       if (input.wallpaperProgress) query.set(wallpaperQuery, '1');
       if (input.confirmations) query.set('confirmations', '1');
+      const webDeviceLink = input.webDeviceLink?.();
+      if (webDeviceLink) query.set('webDeviceLink', webDeviceLink);
       if (input.projectSearch) query.set('projectSearch', '1');
       if (input.nativeSkillProgress) query.set('nativeSkillProgress', '1');
       if (input.pluginUi) query.set('pluginUi', '1');
@@ -381,6 +384,10 @@ export function startHostEventStream(input: {
           return;
         }
         if (versioned && !started) throw new Error('Host event before stream start');
+        if (frame.type === 'host_device_link') {
+          if (versioned && ready && webDeviceLink && webDeviceLink === frame.streamId) input.onEvent(frame);
+          return;
+        }
         if (frame.type === 'project_search') {
           if (input.projectSearch && versioned && ready && typeof frame.streamId === 'string') input.onEvent(frame);
           return;

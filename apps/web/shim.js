@@ -4,6 +4,8 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { TAPDB_EVENT_URL_BY_REGION } from '../desktop/src/shared/endpoints.ts';
 import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
+import { createWebDeviceLink } from './webDeviceLink.js';
+import { startDevicePage } from './remote/page.js';
 
 (function installCindyHostShim() {
   if (typeof window !== 'undefined') {
@@ -167,6 +169,10 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     void readOwnerData(ownerRead);
   }
   function applyAuthState(state) {
+    if (boot.webDeviceLogin && state.authenticated && state.dataOwnerId) {
+      location.replace('/');
+      return;
+    }
     const previous = ownerStamp();
     (window.__cindyBoot ??= {}).auth = { user: state.user, ownerId: state.dataOwnerId, realm: signedInRealm(state) };
     if (Number.isInteger(state.ownerGeneration)) ownerGeneration = state.ownerGeneration;
@@ -174,6 +180,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     const ownerChanged = previous.dataOwnerId !== owner.dataOwnerId;
     const stampChanged = ownerChanged || previous.ownerGeneration !== owner.ownerGeneration;
     const sessionReplaced = ownerChanged || (stampChanged && ownerGenerationKnown);
+    if (sessionReplaced) webDeviceLink?.ownerChanged();
     if (Number.isInteger(state.ownerGeneration)) ownerGenerationKnown = true;
     if (stampChanged) {
       ownerRead = null;
@@ -189,7 +196,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     }
     emit('onAuthStateChange', state);
     if (stampChanged) publishSidebar();
-    if (sessionReplaced || ownerDataStale) refreshOwnerData();
+    if (!boot.webDeviceLink && (sessionReplaced || ownerDataStale)) refreshOwnerData();
   }
   function saveSidebar(change) {
     const stamp = ownerStamp();
@@ -362,6 +369,9 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     };
   }
 
+  const webDeviceLink = boot.webDeviceLink === true ? createWebDeviceLink({
+    requestHost, ownerStamp, emit, listen, stopped: STATIC.deviceLinkState,
+  }) : null;
   const routes = {
     'getFilePath': () => '',
     'workerPrefsOwnerScopeKey': ([ownerId]) => {
@@ -554,6 +564,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'deviceLink.listDevices': () => STATIC.deviceLinkDevices,
     'deviceLink.mirrorCache.getSessionList': () => STATIC.emptyList,
     'deviceLink.mirrorCache.putSessionList': () => undefined,
+    ...webDeviceLink?.routes,
     'localDb.sessions.setPinnedCardSummaries': () => undefined,
     'localDb.sessions.recap': () => ({ recap: null }),
     'localDb.bots.workbench.followScopes': () => STATIC.emptyList,
@@ -1043,7 +1054,8 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
   function ensureEventStream() {
     if (eventConnection) return;
     eventConnection = startHostEventStream({
-      confirmations: true,
+      webDeviceLink: webDeviceLink?.streamId,
+      confirmations: !webDeviceLink,
       open: (query, signal) => fetch(`/events${query}`, { credentials: 'same-origin', signal }),
       beforeEvents: async (signal) => {
         const auth = await requestHost('/api/auth/state', null, 'POST', signal);
@@ -1054,10 +1066,15 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       onState: (state) => {
         const lostEvents = state.recovery > 1 && state.recovery !== connectionState.recovery && state.reason !== 'legacy';
         connectionState = state;
-        if (lostEvents && ownerGenerationKnown && !ownerRead) refreshOwnerData();
+        webDeviceLink?.connection(state.status);
+        if (!webDeviceLink && lostEvents && ownerGenerationKnown && !ownerRead) refreshOwnerData();
         emit('hostConnection.onStateChanged', state);
       },
       onEvent: (parsed) => {
+        if (parsed.type === 'host_device_link') {
+          webDeviceLink?.event(parsed);
+          return;
+        }
         (window.__hostEvents ??= []).push(parsed);
         if (window.__hostEvents.length > 200) window.__hostEvents.shift();
         if (parsed.type === 'auth_changed') {
@@ -1171,6 +1188,12 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
   }
 
   const listeners = new Map();
+  function listen(channel, callback) {
+    const set = listeners.get(channel) ?? new Set();
+    set.add(callback);
+    listeners.set(channel, set);
+    return () => set.delete(callback);
+  }
   function emit(channel, ...args) {
     const snapshot = channel === 'appearanceSettings.onChanged' ? 'appearanceSettings.getSync'
       : channel === 'layout.onChanged' ? 'layout.getStateSync'
@@ -1185,6 +1208,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
   const syncSnapshots = new Map();
   let ghostsCache = null;
   void (async () => {
+    if (webDeviceLink) return;
     try {
       const installed = await hostChannels['ghosts.listSync']();
       ghostsCache = Array.isArray(installed) ? installed : [];
@@ -1195,6 +1219,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
   let capabilitiesCache = null;
 
   const VALUE_CHANNELS = Object.freeze({
+    ...webDeviceLink?.values,
     'hostConnection.client': 'browser',
     'localDb.migration.observeHost': undefined,
     'osRelease': window.__cindyBoot?.osRelease ?? '',
@@ -1243,11 +1268,9 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
           const channel = path ? `${path}.${String(prop)}` : String(prop);
           return (callback) => {
             ensureEventStream();
-            const set = listeners.get(channel) ?? new Set();
-            set.add(callback);
-            listeners.set(channel, set);
+            const off = listen(channel, callback);
             if (channel === 'hostConnection.onStateChanged') callback(connectionState);
-            return () => set.delete(callback);
+            return off;
           };
         }
         return makeNode(path ? `${path}.${String(prop)}` : String(prop));
@@ -1292,6 +1315,8 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
   }
   window.addEventListener('pagehide', event => { if (!event.persisted) eventConnection?.stop(); });
   window.addEventListener('pageshow', event => { if (event.persisted) eventConnection?.reconnect(); });
+  const devicePage = webDeviceLink && document.getElementById?.('cindy-device-page');
+  if (devicePage) startDevicePage(devicePage, window.electronAPI);
   ensureEventStream();
   void pending;
 })();
