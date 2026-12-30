@@ -155,6 +155,9 @@ test('a late answer, old task events and an authorization change cannot populate
   await p.flush();
   assert.equal(p.get('.workspace'), null);
   assert.equal(p.get('.message'), null);
+  assert.match(p.get('.picker .notice').textContent, /Access to this device has expired/);
+  await p.click('.chooser button');
+  assert.equal(p.get('.picker .notice').textContent, '');
 });
 
 test('a new task uses the selected device’s model and receives an independent first message', async t => {
@@ -255,6 +258,38 @@ test('an idle tab refreshes after a transport reset even when presence stays onl
   assert.equal(p.calls.filter(c => c.method === 'device-link:open-link').length, 2);
   assert.equal(p.calls.filter(c => c.channel === 'local-db:messages:list').length, 2);
   assert.equal(p.calls.some(c => c.channel === 'maker:input:enqueue'), false);
+});
+
+test('a second interruption during refresh keeps the draft frozen and continues backing off', async t => {
+  const timers = [];
+  let interrupted = false;
+  const p = page(t, { timers, respond(body) {
+    if (interrupted && body.channel === 'local-db:sessions:list') throw new TypeError('connection lost');
+  } });
+  await p.flush();
+  await p.click('.device-row');
+  p.type('.compose textarea', 'Must not send');
+  interrupted = true;
+  p.update('device-link:peer-link-reset', { deviceId: device.deviceId });
+  await p.flush();
+  for (const delay of [1000, 2000, 4000]) {
+    assert.deepEqual(timers.map(t => t.ms), [delay]);
+    timers.shift().run();
+    await p.flush();
+    assert.equal(p.get('.columns').inert, true);
+    assert.equal(p.get('.message .body').textContent, 'From A');
+    assert.equal(p.get('.compose textarea').value, 'Must not send');
+  }
+  interrupted = false;
+  assert.deepEqual(timers.map(t => t.ms), [8000]);
+  timers.shift().run();
+  await p.flush();
+  assert.equal(p.get('.columns').inert, false);
+  assert.equal(p.get('.compose textarea').value, 'Must not send');
+  assert.equal(p.calls.some(c => c.channel === 'maker:input:enqueue'), false);
+  p.update('device-link:peer-link-reset', { deviceId: device.deviceId });
+  await p.flush();
+  assert.deepEqual(timers.map(t => t.ms), [1000]);
 });
 
 test('a dropped browser stream uses a fresh id and never repeats a write without a receipt', async t => {

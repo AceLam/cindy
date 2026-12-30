@@ -20,10 +20,12 @@ export function startDevicePage(root, api) {
   let online = false;
   let devices = [];
   let notice = '';
+  let exitReason = '';
   let disconnected = false;
   const available = () => online && !disconnected;
   const brand = () => el('div', 'brand', icon('tasks'), 'Cindy');
   const reload = () => { void refresh(); };
+  const revoked = () => leave(tr('此设备的访问权限已失效。', 'Access to this device has expired.'));
 
   function picker() {
     if (workspace) return;
@@ -41,9 +43,9 @@ export function startDevicePage(root, api) {
       row.addEventListener('click', () => { void select(device); });
       responsive.append(row);
     }
-    const refreshButton = button(tr('刷新', 'Refresh'), reload, 'refresh', 'quiet');
+    const refreshButton = button(tr('刷新', 'Refresh'), () => { exitReason = ''; reload(); }, 'refresh', 'quiet');
     refreshButton.disabled = opening || disconnected;
-    const status = el('div', 'notice', notice);
+    const status = el('div', 'notice', notice || exitReason);
     status.setAttribute('role', 'status');
     if (!devices.length && !notice) responsive.append(empty(
       online ? tr('没有其他电脑', 'No other computers') : tr('正在连接 Agent-Net…', 'Connecting to Agent-Net…'),
@@ -97,6 +99,7 @@ export function startDevicePage(root, api) {
     choice = null;
     opening = false;
     devices = [];
+    exitReason = previous ? reason : '';
     notice = reason;
     if (close && previous) void link.closeLink(previous.deviceId).catch(() => {});
     picker();
@@ -109,6 +112,7 @@ export function startDevicePage(root, api) {
     reading++;
     choice = device;
     opening = true;
+    exitReason = '';
     notice = '';
     picker();
     const id = device.deviceId;
@@ -137,7 +141,7 @@ export function startDevicePage(root, api) {
       opening = false;
       document.title = device.name + ' · Cindy';
       recovery = reconnectDevice({
-        link, deviceId: id, current, connected: () => !disconnected, leave,
+        link, deviceId: id, current, connected: () => !disconnected, revoked,
         retryHost: () => api.hostConnection.retry(),
         pause: (message, retry) => workspace?.pause(message, retry),
         restore: selected => {
@@ -184,13 +188,12 @@ export function startDevicePage(root, api) {
   link.onPresenceChanged(event => {
     if (event.deviceId === choice?.deviceId) {
       if (!event.online) interruptedConnection();
-      else if (event.remoteControlEnabled === false) leave(lost);
+      else if (event.remoteControlEnabled === false) revoked();
       else recovery?.retry();
     }
     else if (!choice) reload();
   });
-  const revoked = event => { if (event.deviceId === choice?.deviceId) leave(lost); };
-  link.onAccessRevoked(revoked);
+  link.onAccessRevoked(event => { if (event.deviceId === choice?.deviceId) revoked(); });
   link.onPeerLinkReset(event => { if (event.deviceId === choice?.deviceId) interruptedConnection(); });
   link.onRemotePush(event => {
     if (!recovery?.paused && choice?.deviceId === event.deviceId) workspace?.receive(event);

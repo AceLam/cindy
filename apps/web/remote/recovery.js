@@ -5,13 +5,12 @@ export const interrupted = error => error?.name === 'TypeError' || error?.name =
   || ['DEVICE_LINK_NOT_CONNECTED', 'DEVICE_LINK_DEVICE_OFFLINE', 'DEVICE_LINK_DEVICE_UNRESPONSIVE',
     'DEVICE_LINK_TIMEOUT', 'HTTP_502', 'HTTP_503', 'HTTP_504'].includes(error?.code);
 
-export function reconnectDevice({ link, deviceId, current, connected, retryHost, pause, restore, leave }) {
+export function reconnectDevice({ link, deviceId, current, connected, retryHost, pause, restore, revoked }) {
   let retryTimer;
   let count = 0;
   let pending = false;
   let paused = false;
   let epoch = 0;
-  const revoked = () => leave(tr('此设备的访问权限已失效。', 'Access to this device has expired.'));
 
   function schedule() {
     if (!current() || !paused || pending || retryTimer) return;
@@ -53,8 +52,8 @@ export function reconnectDevice({ link, deviceId, current, connected, retryHost,
       await link.subscribe(deviceId, ['sessions']);
       if (!valid()) return;
       paused = false;
-      count = 0;
       await restore(selected);
+      if (valid() && !paused) count = 0;
     } catch (error) {
       if (!valid()) return;
       if (denied(error) || error?.code === 'PERMISSION_DENIED') return revoked();
@@ -73,6 +72,7 @@ export function reconnectDevice({ link, deviceId, current, connected, retryHost,
       if (!paused) {
         paused = true;
         epoch++;
+        if (pending) pause(tr('连接中断，等待重试…', 'Disconnected. Waiting to retry…'));
       } else if (pending && !error) epoch++;
       schedule();
     },
