@@ -18,6 +18,8 @@ const glyphs = {
   screen: 'M3 10V4h7m4 0h7v6m0 4v6h-7m-4 0H3v-6m5-2h8m-4-4v8',
   exit: 'M10 4H4v16h6M9 12h12m-5-5 5 5-5 5',
   copy: 'M8 8h12v13H8ZM4 16H3V3h12v1',
+  providers: 'M12 3 2 8l10 5 10-5-10-5ZM2 12l10 5 10-5M2 16l10 5 10-5',
+  external: 'M14 4h6v6M20 4 10 14M10 5H4v15h15v-6',
 };
 
 export function icon(name) {

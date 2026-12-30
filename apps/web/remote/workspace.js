@@ -2,6 +2,7 @@ import { button, el, empty, field, folderName, icon, problem, tr, when } from '.
 import { taskTitle } from './data.js';
 import { mountChat } from './chat.js';
 import { mountFiles } from './files.js';
+import { mountProviders } from './providers.js';
 
 export function mountWorkspace(scope) {
   const { root, api, device, invoke, current, leave } = scope;
@@ -32,15 +33,22 @@ export function mountWorkspace(scope) {
   const archived = button(tr('已归档', 'Archived'), () => changeFilter('archived'));
   const filters = el('div', 'filters', active, archived);
   const newTask = button(tr('新建任务', 'New task'), () => show('tasks', null), 'plus', 'new-task');
-  const files = button(tr('文件', 'Files'), () => show('files', selected), 'folder', 'nav-action');
-  const chats = button(tr('任务', 'Tasks'), () => show('tasks', selected), 'tasks', 'nav-action');
+  const files = button(tr('文件', 'Files'), () => navigate('files'), 'folder', 'nav-action');
+  const chats = button(tr('任务', 'Tasks'), () => navigate('tasks'), 'tasks', 'nav-action');
   const open = handler => void handler({ deviceId: device.deviceId, name: device.name }).catch(() => {
     error.textContent = tr('无法打开新标签页，请检查浏览器的弹窗设置。', 'Allow this site to open a new tab.');
   });
   const terminal = button(tr('终端', 'Terminal'), () => open(api.openDeviceTerminal), 'terminal', 'nav-action');
   const screen = button(tr('远程桌面', 'Remote desktop'), () => open(api.openRemoteDesktop), 'screen', 'nav-action');
+  const providerPanel = el('section', 'provider-panel');
+  providerPanel.hidden = true;
+  const accounts = button(tr('模型供应商', 'Providers'), () => {
+    if (paused) return;
+    if (providerPanel.hidden) providers.show();
+    else providers.hide();
+  }, 'providers', 'nav-action provider-button');
   const top = el('header', 'toolbar', identity, el('nav', 'tools', chats, files, terminal,
-    device.remoteDesktopEnabled !== false && screen),
+    device.remoteDesktopEnabled !== false && screen, accounts),
     button(tr('切换设备', 'Switch device'), leave, 'switch', 'quiet switch'));
   const side = el('aside', 'sidebar', el('div', 'line', newTask, refresh),
     el('label', 'search', icon('search'), search), filters, list);
@@ -49,15 +57,32 @@ export function mountWorkspace(scope) {
   connection.hidden = true;
   const columns = el('div', 'columns', side, detail);
   const tools = top.querySelector('.tools');
-  const shell = el('section', 'workspace', top, connection, error, columns);
+  const shell = el('section', 'workspace', top, connection, error, columns, providerPanel);
   root.replaceChildren(shell);
   const alive = () => !disposed && current();
+  const providers = mountProviders({
+    root: providerPanel, device, invoke, current: alive,
+    toggle(open) {
+      providerPanel.hidden = !open;
+      columns.hidden = open;
+      draw();
+    },
+  });
+
+  function navigate(next) {
+    if (!providerPanel.hidden) {
+      providers.hide();
+      if (mode === next) return;
+    }
+    show(next, selected);
+  }
 
   function draw() {
     active.setAttribute('aria-pressed', String(filter === 'active'));
     archived.setAttribute('aria-pressed', String(filter === 'archived'));
-    chats.setAttribute('aria-pressed', String(mode === 'tasks'));
-    files.setAttribute('aria-pressed', String(mode === 'files'));
+    chats.setAttribute('aria-pressed', String(providerPanel.hidden && mode === 'tasks'));
+    files.setAttribute('aria-pressed', String(providerPanel.hidden && mode === 'files'));
+    accounts.setAttribute('aria-pressed', String(!providerPanel.hidden));
     const text = search.value.trim().toLowerCase();
     const matched = tasks.filter(task => [taskTitle(task), task.workingDir, task.model].some(value => value?.toLowerCase().includes(text)));
     list.replaceChildren();
@@ -159,8 +184,9 @@ export function mountWorkspace(scope) {
         clearTimeout(refreshTimer);
         refreshTimer = null;
         view?.pause?.();
+        providers.pause();
       }
-      columns.inert = tools.inert = true;
+      providerPanel.inert = columns.inert = tools.inert = true;
       shell.classList.add('interrupted');
       connection.hidden = false;
       connection.replaceChildren(el('span', '', message));
@@ -177,8 +203,9 @@ export function mountWorkspace(scope) {
       if (!alive() || paused) return;
       identity.lastChild.textContent = device.name;
       shell.classList.remove('interrupted');
-      columns.inert = tools.inert = false;
+      providerPanel.inert = columns.inert = tools.inert = false;
       connection.hidden = true;
+      providers.resume();
     },
     receive({ channel, payload }) {
       if (channel.startsWith('local-db:sessions:') || channel === 'local-db:recent-workdirs:changed') {
@@ -189,6 +216,7 @@ export function mountWorkspace(scope) {
     dispose() {
       disposed = true;
       clearTimeout(refreshTimer);
+      providers.dispose();
       view?.dispose();
     },
   };

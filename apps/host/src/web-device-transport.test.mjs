@@ -8,7 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { AgentNetWorkerSocket } from '@cindy/agent-net';
 import { createPrivateNetwork, generateIdentity, issueCertificate } from '@cindy/agent-net-relay';
-import { DeviceLinkClient, PROTOCOL_VERSION } from '@cindy/device-link';
+import { DEVICE_REMOTE_SETTINGS_CHANNEL, DeviceLinkClient, PROTOCOL_VERSION } from '@cindy/device-link';
 import { commitVolatileAppSession } from '../../desktop/src/main/appSessionState.ts';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { DEVICE_LINK_INVOKE as op, DEVICE_LINK_PUSH as push } from '../../desktop/src/shared/deviceLinkIpc.ts';
@@ -149,6 +149,16 @@ for (const protocol of ['current', 'legacy']) test('Agent-Net web controller ope
     const reads = (desktop ? received : primary.sent).filter(f => f.kind === 'invoke' && f.payload.channel === 'local-db:messages:list');
     assert.equal(reads.length, 1);
     assert.equal(reads[0].dst, target.deviceId);
+    const command = { operation: 'respond', operationId: randomUUID(),
+      value: 'http://127.0.0.1:1455/auth/callback?code=synthetic&state=test-only' };
+    const authorize = () => ask(op.INVOKE, { channel: DEVICE_REMOTE_SETTINGS_CHANNEL,
+      args: [{ op: 'command', command: { kind: 'manage', command } }] });
+    const callbacks = () => (desktop ? received : primary.sent)
+      .filter(f => f.kind === 'invoke' && f.payload.channel === DEVICE_REMOTE_SETTINGS_CHANNEL);
+    assert.equal((await authorize()).status, 200);
+    assert.equal(callbacks().length, 1);
+    assert.equal(callbacks()[0].dst, target.deviceId);
+    assert.deepEqual(callbacks()[0].payload.args[0].command.command, command);
     const payload = { sessionId: 'a', event: { type: 'text', data: { text: 'answer' } } };
     if (desktop) desktop.sendPush('host', 'maker:event', payload);
     else primary.push({ kind: 'push', src: target.deviceId, dst: 'host', payload: { channel: 'maker:event', payload } });
@@ -162,6 +172,8 @@ for (const protocol of ['current', 'legacy']) test('Agent-Net web controller ope
     assert.deepEqual(await read(), { status: 200, body: [{ sessionId: 'a', content: 'sent by selected device' }] });
     primary.push({ kind: 'presence-changed', payload: { ...target, remoteControlEnabled: false } });
     assert.equal((await read()).status, 403);
+    assert.equal((await authorize()).status, 403);
+    assert.equal(callbacks().length, 1);
     assert.notEqual((await ask(op.OPEN_LINK)).status, 200);
   });
 
