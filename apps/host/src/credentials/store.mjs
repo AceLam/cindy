@@ -4,8 +4,12 @@ import { randomUUID } from 'node:crypto';
 import { unattendedCodec } from '../unattended/vault.ts';
 import { createNativeCredentialCodec } from './native-codec.mjs';
 
-import { deriveLinuxOsCryptKey, decryptOsCryptPayload, encryptOsCryptPayload } from './oscrypt.mjs';
+import {
+  deriveLinuxOsCryptKey, decryptOsCryptPayload, encryptOsCryptPayload,
+  deriveMacOsCryptKey, decryptMacOsCryptPayload, encryptMacOsCryptPayload,
+} from './oscrypt.mjs';
 import { readLinuxKeyringSecret } from './linux-keyring.mjs';
+import { readOrCreateMacKeyringSecret } from './macos-keyring.mjs';
 
 const MAX_DECRYPT_CACHE_ENTRIES = 256;
 
@@ -147,6 +151,11 @@ export async function createCredentialStore(options) {
         ?? readLinuxKeyringSecret(options.keyringApplication).then(deriveLinuxOsCryptKey)
       ).catch(() => { throw new SafeStorageUnavailableError('Unlock the system keyring before connecting Cindy Host.'); });
       codec = { encrypt: value => encryptOsCryptPayload(value, key), decrypt: value => decryptOsCryptPayload(value, key) };
+    } else if (platform === 'darwin' && !options.electronBinary && !options.run) {
+      const key = await (options.keyPromise
+        ?? readOrCreateMacKeyringSecret(options.keyringApplication).then(deriveMacOsCryptKey)
+      ).catch(() => { throw new SafeStorageUnavailableError('Unlock the macOS Keychain before connecting Cindy Host.'); });
+      codec = { encrypt: value => encryptMacOsCryptPayload(value, key), decrypt: value => decryptMacOsCryptPayload(value, key) };
     } else if (platform === 'darwin' || platform === 'win32') {
       codec = createNativeCredentialCodec(options);
     } else {

@@ -255,9 +255,9 @@ try {
   await fs.access(browserExecutable, syncFs.constants.X_OK);
   await fs.cp(browserRoot, path.join(resources, 'chromium'), runtimeCopy);
   metadata.chromiumExecutable = path.join('resources', 'chromium', path.relative(browserRoot, browserExecutable));
-  if (process.platform === 'darwin' || process.platform === 'win32') {
+  if (process.platform === 'win32') {
     const executable = desktopRequire('electron');
-    const electronRoot = process.platform === 'darwin' ? path.resolve(executable, '../../../..') : path.dirname(executable);
+    const electronRoot = path.dirname(executable);
     await fs.cp(electronRoot, path.join(resources, 'credential-runtime'), runtimeCopy);
     metadata.electronBinary = path.join('resources', 'credential-runtime', path.relative(electronRoot, executable));
     await fs.copyFile(path.join(host, 'src/credentials/electron-codec.cjs'), path.join(bin, 'electron-codec.cjs'));

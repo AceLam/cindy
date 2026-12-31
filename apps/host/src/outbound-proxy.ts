@@ -36,16 +36,21 @@ export function useHostChromiumProxySession(chromium: SystemProxySession | null)
 export async function startHostSystemProxySettings({
   platform = process.platform,
   readSettings = readScutilProxyOutput,
-  makeHelper = () => createChromiumProxyHelper({ profileDir: resolveHostDataDir() }),
+  makeHelper,
 }: {
   platform?: NodeJS.Platform;
   readSettings?: ReadSystemProxySettings;
   makeHelper?: () => ChromiumProxyHelper;
 } = {}): Promise<void> {
   if (platform !== 'darwin' && platform !== 'win32') return;
+  if (platform === 'darwin' && !makeHelper) {
+    useHostSystemProxySettings(readSettings, null);
+    return;
+  }
+  const createHelper = makeHelper ?? (() => createChromiumProxyHelper({ profileDir: resolveHostDataDir() }));
   let helper: ChromiumProxyHelper;
   try {
-    helper = chromiumHelper = makeHelper();
+    helper = chromiumHelper = createHelper();
   } catch (error) {
     if (platform === 'darwin') useHostSystemProxySettings(readSettings);
     throw error;
@@ -67,12 +72,13 @@ export async function stopHostSystemProxySettings(): Promise<void> {
 
 export function describeHostOutboundProxy(): {
   environmentVariables: boolean;
-  systemSettings: 'static-and-chromium-helper' | 'chromium-helper' | 'not-read';
+  systemSettings: 'static' | 'static-and-chromium-helper' | 'chromium-helper' | 'not-read';
   helper: ChromiumProxyHelperState | 'none';
 } {
   return {
     environmentVariables: hasProxyEnvConfig(),
-    systemSettings: process.platform === 'darwin' ? 'static-and-chromium-helper'
+    systemSettings: process.platform === 'darwin'
+      ? (chromiumHelper ? 'static-and-chromium-helper' : 'static')
       : process.platform === 'win32' ? 'chromium-helper' : 'not-read',
     helper: chromiumHelper?.state() ?? 'none',
   };
@@ -81,10 +87,12 @@ export function describeHostOutboundProxy(): {
 export function describeOutboundProxyLine(value: unknown): string {
   const state = value as Partial<ReturnType<typeof describeHostOutboundProxy>> | null;
   const environment = state?.environmentVariables ? 'proxy environment variables (used first)' : 'no proxy environment variables';
-  const system = state?.systemSettings === 'static-and-chromium-helper'
-    ? `system settings (static; PAC and auto-discovery through the Chromium helper, ${state.helper ?? 'none'})`
-    : state?.systemSettings === 'chromium-helper'
-      ? `system settings through the Chromium helper (${state.helper ?? 'none'})`
-      : 'system proxy settings and PAC are not read on this platform';
+  const system = state?.systemSettings === 'static'
+    ? 'system settings (static)'
+    : state?.systemSettings === 'static-and-chromium-helper'
+      ? `system settings (static; PAC and auto-discovery through the Chromium helper, ${state.helper ?? 'none'})`
+      : state?.systemSettings === 'chromium-helper'
+        ? `system settings through the Chromium helper (${state.helper ?? 'none'})`
+        : 'system proxy settings and PAC are not read on this platform';
   return `${environment}; ${system}`;
 }

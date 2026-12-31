@@ -8,7 +8,11 @@ import { pathToFileURL } from 'node:url';
 import { createSourceElectronTree } from '../test-support/source-electron-tree.mjs';
 
 import { createCredentialStore, createPreparedLinuxCredentialStore, SafeStorageUnavailableError } from './store.mjs';
-import { decryptOsCryptPayload, deriveLinuxOsCryptKey, encryptOsCryptPayload } from './oscrypt.mjs';
+import {
+  decryptOsCryptPayload, deriveLinuxOsCryptKey, encryptOsCryptPayload,
+  decryptMacOsCryptPayload, deriveMacOsCryptKey, encryptMacOsCryptPayload,
+} from './oscrypt.mjs';
+import { MacKeychainUnavailableError, readOrCreateMacKeyringSecret } from './macos-keyring.mjs';
 
 const TEST_SECRET = 'test-only-keyring-secret';
 const testKey = () => deriveLinuxOsCryptKey(TEST_SECRET);
@@ -24,6 +28,82 @@ test('round-trips a v11 payload and rejects a foreign key', () => {
   assert.equal(decryptOsCryptPayload(payload, testKey()), 'token-value');
   assert.throws(() => decryptOsCryptPayload(payload, deriveLinuxOsCryptKey('other')));
   assert.throws(() => decryptOsCryptPayload(Buffer.from('v10abc').toString('base64'), testKey()), /prefix/);
+});
+
+test('round-trips a macOS v10 payload with 1003 PBKDF2 iterations and rejects v11 or foreign key', () => {
+  const macKey = deriveMacOsCryptKey(TEST_SECRET);
+  assert.equal(macKey.length, 16);
+  assert.notDeepEqual(macKey, testKey());
+  const payload = encryptMacOsCryptPayload('mac-token-value', macKey);
+  assert.equal(Buffer.from(payload, 'base64').subarray(0, 3).toString('latin1'), 'v10');
+  assert.equal(decryptMacOsCryptPayload(payload, macKey), 'mac-token-value');
+  assert.throws(() => decryptMacOsCryptPayload(payload, deriveMacOsCryptKey('other')));
+  assert.throws(() => decryptMacOsCryptPayload(encryptOsCryptPayload('x', testKey()), macKey), /prefix/);
+});
+
+test('readOrCreateMacKeyringSecret returns existing, creates via stdin on 44, handles duplicate race 45, and fails explicitly', async () => {
+  const calls = [];
+  const existing = await readOrCreateMacKeyringSecret('CindyHostTest', {
+    spawnSync: (bin, args, opts) => {
+      calls.push({ bin, args, opts });
+      return { status: 0, stdout: 'existing-secret\n', stderr: '' };
+    },
+  });
+  assert.equal(existing, 'existing-secret');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].args, ['find-generic-password', '-w', '-s', 'CindyHostTest Safe Storage', '-a', 'CindyHostTest']);
+
+  const createCalls = [];
+  const created = await readOrCreateMacKeyringSecret('CindyHostTest', {
+    generateSecret: () => 'generated+/=secret',
+    spawnSync: (bin, args, opts) => {
+      createCalls.push({ bin, args, opts });
+      if (createCalls.length === 1) return { status: 44, stdout: '', stderr: '' };
+      return { status: 0, stdout: '', stderr: '' };
+    },
+  });
+  assert.equal(created, 'generated+/=secret');
+  assert.equal(createCalls.length, 2);
+  assert.deepEqual(createCalls[1].args, ['-i']);
+  assert.equal(JSON.stringify(createCalls[1].args).includes('generated+/=secret'), false);
+  assert.equal(
+    createCalls[1].opts.input,
+    'add-generic-password -s "CindyHostTest Safe Storage" -a "CindyHostTest" -w "generated+/=secret"\n',
+  );
+
+  let raceCount = 0;
+  const raced = await readOrCreateMacKeyringSecret('CindyHostTest', {
+    generateSecret: () => 'loser-secret',
+    spawnSync: () => {
+      raceCount += 1;
+      if (raceCount === 1) return { status: 44, stdout: '', stderr: '' };
+      if (raceCount === 2) return { status: 45, stdout: '', stderr: '' };
+      return { status: 0, stdout: 'winner-secret\n', stderr: '' };
+    },
+  });
+  assert.equal(raced, 'winner-secret');
+  assert.equal(raceCount, 3);
+
+  await assert.rejects(
+    readOrCreateMacKeyringSecret('CindyHostTest', {
+      spawnSync: () => ({ status: 1, stdout: '', stderr: 'locked' }),
+    }),
+    (error) => error instanceof MacKeychainUnavailableError && error.code === 'CREDENTIAL_STORE_UNAVAILABLE',
+  );
+});
+
+test('macOS credential store uses pure-Node v10 payloads without Electron when no electronBinary/run is supplied', async (t) => {
+  const userDataDir = tempProfile(t);
+  const store = await createCredentialStore({
+    userDataDir,
+    platform: 'darwin',
+    keyPromise: Promise.resolve(deriveMacOsCryptKey('test')),
+  });
+  store.write('session', 'mac-secret-value');
+  const file = path.join(userDataDir, 'safe-storage', 'session.enc');
+  assert.equal(Buffer.from(fs.readFileSync(file, 'utf8'), 'base64').subarray(0, 3).toString('latin1'), 'v10');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(store.read('session'), 'mac-secret-value');
 });
 
 test('writes the same base64 v11 layout Desktop uses, with owner-only permissions', async (t) => {

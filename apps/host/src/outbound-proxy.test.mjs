@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { describeHostOutboundProxy, getHostOutboundPathSnapshotFor, resolveHostOutboundProxy } from './outbound-proxy.ts';
+import {
+  describeHostOutboundProxy, describeOutboundProxyLine, getHostOutboundPathSnapshotFor,
+  resolveHostOutboundProxy, startHostSystemProxySettings, useHostSystemProxySettings,
+} from './outbound-proxy.ts';
 
 const PROXY_ENV_KEYS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy', 'CINDY_CLI_PROXY_BRIDGE_URL'];
 
@@ -64,5 +67,21 @@ test('without proxy variables the Host records an unresolved path, not a confirm
     assert.equal(await resolveHostOutboundProxy('https://bridge-leak.example.test/v1'), null);
     const { at: _at, ...snapshot } = getHostOutboundPathSnapshotFor(['https://bridge-leak.example.test']);
     assert.deepEqual(snapshot, { source: 'system', kind: 'unknown', reason: 'session_unavailable', upstream: 'https://bridge-leak.example.test' });
+  });
+});
+
+test('on macOS without an explicit helper, startup uses static scutil settings and does not launch Electron', async t => {
+  t.after(() => useHostSystemProxySettings(null));
+  await withProxyEnv(t, {}, async () => {
+    await startHostSystemProxySettings({
+      platform: 'darwin',
+      readSettings: async () => '<dictionary> {\n  HTTPSEnable : 1\n  HTTPSProxy : 127.0.0.1\n  HTTPSPort : 7890\n}\n',
+    });
+    assert.equal(await resolveHostOutboundProxy('https://api.example.test/v1'), 'http://127.0.0.1:7890');
+    if (process.platform === 'darwin') {
+      assert.equal(describeHostOutboundProxy().systemSettings, 'static');
+      assert.equal(describeHostOutboundProxy().helper, 'none');
+    }
+    assert.match(describeOutboundProxyLine({ environmentVariables: false, systemSettings: 'static', helper: 'none' }), /system settings \(static\)/);
   });
 });

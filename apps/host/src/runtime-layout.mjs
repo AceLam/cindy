@@ -100,7 +100,7 @@ export function hostRuntimeLayout() {
     nodeWorker: release ? path.join(root, 'bin', 'node-worker.cjs') : null,
     piSubagentRunner: release ? path.join(root, 'bin', 'pi-subagent-runner.cjs') : path.join(root, 'apps', 'host', 'src', 'agent', 'pi-subagent-runner-process.cts'),
     pluginBridge: release ? resource('plugin-bridge.js') : null,
-    powerWorker: release ? path.join(root, 'bin', 'power-worker.cjs') : null,
+    powerWorker: release?.electronBinary ? path.join(root, 'bin', 'power-worker.cjs') : null,
     agentNetWorker: release ? path.join(root, 'bin', 'agent-net-worker.mjs') : path.join(root, 'packages', 'agent-net', 'dist', 'node-worker.mjs'),
     agentNetCore: release ? resource('agent-net', 'core.wasm') : path.join(root, 'packages', 'agent-net-core', 'dist', 'core.wasm'),
     credentialScript: release ? path.join(root, 'bin', 'electron-codec.cjs') : path.join(root, 'apps', 'host', 'src', 'credentials', 'electron-codec.cjs'),
