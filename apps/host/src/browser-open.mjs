@@ -20,14 +20,16 @@ export function openSystemBrowser(target, { platform = process.platform, spawnPr
   });
 }
 
-export async function openHostBrowser(profile, open = openSystemBrowser) {
+export async function openHostBrowser(profile, open = openSystemBrowser, expectedInstanceId) {
   const state = await readHostProcessStatus(profile);
   if (state.running !== true) throw new Error('Start Cindy Host first using the same data directory');
   const endpoint = readHostEndpoint(profile);
-  if (!endpoint || endpoint.instanceId !== state.instanceId) throw new Error('Cindy Host restarted; retry opening the browser');
+  if (!endpoint || endpoint.instanceId !== state.instanceId || (expectedInstanceId && endpoint.instanceId !== expectedInstanceId))
+    throw new Error('Cindy Host restarted; retry opening the browser');
   const token = fs.readFileSync(path.join(profile, 'host-api-token'), 'utf8').trim();
   const response = await fetch(`${endpoint.baseUrl}/web/pair`, {
-    method: 'POST', headers: { authorization: `Bearer ${token}` },
+    method: 'POST', headers: { authorization: `Bearer ${token}`,
+      ...(expectedInstanceId ? { 'x-cindy-host-instance': expectedInstanceId } : {}) },
     signal: AbortSignal.timeout(5000), redirect: 'error',
   });
   if (!response.ok) throw new Error('Host did not authorize the browser connection');

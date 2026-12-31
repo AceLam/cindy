@@ -11,6 +11,7 @@ export function publishHostEndpoint(profile, baseUrl, instanceId, pid = process.
     pid,
     baseUrl,
     instanceId,
+    ...(process.env.CINDY_HOST_WEB_DEVICE_LINK === '1' ? { webDeviceLink: true } : {}),
     ...(release && typeof release.version === 'string' && release.version ? { version: release.version } : {}),
     ...(release && typeof release.commit === 'string' && release.commit ? { commit: release.commit } : {}),
     ...(release && typeof release.region === 'string' && release.region ? { region: release.region } : {}),
@@ -76,6 +77,7 @@ export async function readHostProcessStatus(profile) {
     if (endpoint.instanceId && health.instanceId !== endpoint.instanceId) throw new Error('Host endpoint belongs to another instance');
     if (health.clientProtocol === 1 && health.pid !== endpoint.pid) throw new Error('Host process identity changed');
     return { running: true, pid: endpoint.pid, baseUrl: endpoint.baseUrl, runtime: health.runtime, instanceId: health.instanceId,
+      ...(endpoint.webDeviceLink === true ? { webDeviceLink: true } : {}),
       ...(typeof health.version === 'string' ? { version: health.version } : {}),
       ...(typeof health.commit === 'string' ? { commit: health.commit } : {}),
       ...(typeof health.region === 'string' ? { region: health.region } : {}),

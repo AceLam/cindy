@@ -130,8 +130,13 @@ for (const protocol of ['current', 'legacy']) test('Agent-Net web controller ope
       });
       return reply;
     }
-    await host.setAgentNetEnabled(true);
+    assert.equal(host.state().agentNet?.enabled, true);
+    if (protocol === 'legacy') {
+      await host.setAgentNetEnabled(false);
+      assert.equal(host.state().agentNet.enabled, false);
+    }
     if ((await ask(op.GET_STATE)).body.linkStatus !== 'online') await online.promise;
+    assert.equal(host.state().agentNet.enabled, true);
     assert.equal((await ask(op.GET_STATE)).body.linkStatus, 'online');
     assert.equal(host.state().enabled, false);
     assert.equal(primary.sent.find(f => f.kind === 'hello').payload.remoteControlEnabled, false);
@@ -175,7 +180,49 @@ for (const protocol of ['current', 'legacy']) test('Agent-Net web controller ope
     assert.equal((await authorize()).status, 403);
     assert.equal(callbacks().length, 1);
     assert.notEqual((await ask(op.OPEN_LINK)).status, 200);
+    await host.setAgentNetEnabled(false);
+    assert.equal((await ask(op.GET_STATE)).body.linkStatus, 'stopped');
+    assert.equal(host.state().agentNet.enabled, false);
   });
+
+test('web startup shares a pending enable, checks pairing before saving, and never rejoins a removed device', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'web-agent-net-start-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: owner.dataOwnerId });
+  const directory = Promise.withResolvers();
+  let reads = 0;
+  const host = createHostDeviceLink({
+    profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', sessionInTurn: () => false,
+    getWsUrl: () => 'ws://127.0.0.1:9', getToken: async () => null, canRegister: () => true,
+    invoke: async () => assert.fail('Local Host IPC'), subscribe: () => () => {},
+    createWebSocket: async () => assert.fail('Unexpected socket'), createRuntimeSession: async () => ({}),
+    closeRuntimeSession: async () => {}, disableShareAvailability: async () => {},
+    agentNet: {
+      base: () => 'https://agent-net.invalid', subject: () => owner.dataOwnerId, deviceId: () => 'host',
+      deviceLinkDeviceIds: async () => ++reads === 1 ? directory.promise : [],
+      readSecret: async () => null, log: { info() {}, warn() {} },
+    },
+  });
+  t.after(async () => {
+    await host.stop();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  await host.setAgentNetEnabled(false);
+  let paired = true;
+  const check = () => { if (!paired) throw new Error('pairing expired'); };
+  const first = host.webController.prepare(check);
+  assert.equal(host.webController.prepare(check), first);
+  paired = false;
+  directory.resolve(['host']);
+  await assert.rejects(first, /pairing expired/);
+  assert.equal(host.state().agentNet.enabled, false);
+  paired = true;
+  await host.webController.prepare(check);
+  assert.equal(reads, 2);
+  assert.equal(host.state().agentNet.enabled, false);
+  assert.equal(host.state().enabled, false);
+});
 
 test('the picker merges authenticated Agent-Net presence with the same-account list and respects encrypted-only mode', async () => {
   const identity = { networkId: 'test-network', subject: owner.dataOwnerId, deviceId: 'host' };

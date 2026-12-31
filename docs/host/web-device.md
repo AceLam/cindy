@@ -4,7 +4,36 @@
 
 ## 启用
 
-需要使用本分支的 Host 和网页资源。原来的 Cindy 桌面端可继续使用，无需安装此分支。
+需要使用本分支的 Host 和网页资源。目标电脑可以继续使用原来的 Cindy 桌面端。在目标电脑上启用 Agent-Net 和远程控制。终端和远程桌面还取决于该电脑允许的能力。
+
+### 从源码一键启动
+
+已经完成首次准备后，在仓库根目录运行一条命令即可。Mac 重启后也用这条命令。
+
+```sh
+pnpm host:open
+```
+
+命令会在后台启动定制 Host，等服务就绪后打开浏览器配对页。已有同一配置和区域的定制 Host 时，会复用它。命令结束后可以关闭终端。若仓库在 Mac 的 `~/cindy-host-web`，在任意目录也能用 `pnpm --dir ~/cindy-host-web host:open`。
+
+在浏览器里登录目标 Cindy 使用的账号和区域，选择要连接的电脑。新配置默认启用 Agent-Net。旧配置曾关闭时，登录后首次打开设备页会尝试开启一次。无需另开终端运行 `remote agent-net-on`。这不会打开 Host 的“允许远程控制”。已移除的设备仍需按账号流程重新加入，需要批准时请在受信任的设备上批准。
+
+- 查看状态用 `pnpm start-host remote status`。关闭浏览器不会停止后台服务。需要停止时，先确认任务已结束，再用 `pnpm start-host stop`。
+- 如果已有普通版或旧版 Host 占用同一配置，启动命令会提示处理，不会替你结束进程。旧服务退出后再运行 `pnpm host:open`。
+- 默认使用国际区和独立的 Host 数据目录。中国区使用 `CINDY_HOST_REGION=cn` 和对应的区域配置。自定义过 `CINDY_HOST_DATA_DIR` 或区域时，启动和管理命令都要沿用同一设置。不要和正在运行的桌面端共用配置目录。委托给守护进程接管网络连接的 Host 暂不支持此模式。
+
+### 首次准备源码
+
+按项目要求准备 Node、pnpm、Git LFS 和本机依赖。在仓库根目录拉取 LFS 文件、安装依赖，准备 Agent-Net 运行文件和网页资源。已有对应产物时可以跳过相应构建。
+
+```sh
+git lfs pull
+pnpm install --frozen-lockfile
+pnpm --filter @cindy/agent-net prepare-core
+pnpm --filter desktop exec vite build --config vite.renderer.config.ts
+```
+
+### 使用打包版
 
 用本分支打包的 Host 时，在启动服务的环境中设置 `CINDY_HOST_WEB_DEVICE_LINK=1`。以下示例假定 `HOST_CLI` 指向该版本的 `cindy-host` 可执行文件。已有独立 Host 的用户沿用原来的数据目录即可。新建目录时可参考 [Host 账号和密钥环准备](first-reply.md)。
 
@@ -19,29 +48,12 @@ CINDY_HOST_WEB_DEVICE_LINK=1 "$HOST_CLI" serve
 "$HOST_CLI" open
 ```
 
-登录和目标 Cindy 相同的账号，使用相同区域。如果 Host 尚未启用 Agent-Net，登录后运行以下命令并刷新网页。新设备需要批准时，按账号的正常加入流程完成批准。
+登录和目标 Cindy 相同的账号，使用相同区域。设备页会自动尝试启用 Agent-Net。若要手动检查状态或重新开启，可使用以下命令。
 
 ```sh
 "$HOST_CLI" remote agent-net-on
 "$HOST_CLI" remote status
 ```
-
-在目标电脑的 Cindy 里启用 Agent-Net 和远程控制。终端和远程桌面还取决于该设备允许的能力。Host 本身可以关闭被控开关。不要和正在运行的桌面端共用一个配置目录。委托给守护进程接管网络连接的 Host 暂不支持此模式。
-
-### 从源码运行
-
-在仓库根目录按项目要求准备 Node、pnpm、Git LFS 和本机依赖。使用已拉取 LFS 资源的工作区。下面的命令准备 Agent-Net 运行文件和原有的登录、终端、桌面查看器等页面。开发时已有对应产物可跳过相应构建。
-
-```sh
-pnpm install --frozen-lockfile
-pnpm --filter @cindy/agent-net prepare-core
-pnpm --filter desktop exec vite build --config vite.renderer.config.ts
-export CINDY_HOST_DATA_DIR="$HOME/.local/share/cindy-server-profile"
-export CINDY_HOST_REGION=global
-CINDY_HOST_WEB_DEVICE_LINK=1 pnpm start-host serve
-```
-
-中国区账号将区域设为 `cn`，并使用匹配的区域配置。在使用相同数据目录和区域的另一个终端运行 `pnpm host:open`。源码版的控制命令为 `pnpm start-host remote agent-net-on` 和 `pnpm start-host remote status`。
 
 ## 用法和断线处理
 
@@ -76,4 +88,4 @@ CINDY_HOST_WEB_DEVICE_LINK=1 pnpm start-host serve
 
 开启后，已配对浏览器可通过 Host 调用所选设备开放的通用 Device Link 操作，包括有写入效果的操作。对支持的远程技能变更，Host 核对实时操作标识后直接确认，不会再弹出本机确认窗口。请把已配对浏览器视为具备远端命令行权限。网页不会获得任意 Host 本地 IPC、目标设备未开放的系统功能或其他账号的权限。
 
-未设置开关时继续使用原有网页。关闭服务并取消 `CINDY_HOST_WEB_DEVICE_LINK` 后重新启动即可恢复。整个过程不会迁移或删除已有的 Host 或桌面端消息。
+`pnpm host:open` 自动为新启动的服务设置 `CINDY_HOST_WEB_DEVICE_LINK=1`。要使用原有网页，先停止服务，取消该环境变量，再用 `pnpm start-host serve` 和 `pnpm start-host open`。整个过程不会迁移或删除已有的 Host 或桌面端消息。

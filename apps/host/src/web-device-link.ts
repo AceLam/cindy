@@ -186,13 +186,25 @@ export function createWebDeviceLink(ports: Ports) {
   async function request({ caller, body, signal, authorized, deliver }: WebRequest) {
     try {
       const streamId = body?.streamId;
-      const stream = typeof streamId === 'string' && streams.get(streamId);
+      if (typeof streamId !== 'string') throw new WebDeviceError('PERMISSION_DENIED');
+      const stream = streams.get(streamId);
       if (!stream || stream.caller !== caller || !stream.authorized() || !authorized())
         throw new WebDeviceError('PERMISSION_DENIED');
-      const owner = ports.owner();
-      if (!owner || !sameOwner(body.ownerStamp, owner)) throw new WebDeviceError('OWNER_CHANGED');
+      const activeOwner = ports.owner();
+      if (!activeOwner || !sameOwner(body.ownerStamp, activeOwner)) throw new WebDeviceError('OWNER_CHANGED');
+      const owner = { ...activeOwner };
       const { method, deviceId } = body;
       const link = ports.link();
+      if (link && method === op.GET_STATE) {
+        const checkStartup = () => {
+          signal.throwIfAborted();
+          if (link !== ports.link() || !sameOwner(owner, ports.owner())) throw new WebDeviceError('OWNER_CHANGED');
+          if (streams.get(streamId) !== stream || !authorized() || !stream.authorized()) throw new WebDeviceError('PERMISSION_DENIED');
+        };
+        signal.throwIfAborted();
+        await link.webController.prepare(checkStartup);
+        checkStartup();
+      }
       if (!link?.webController.enabled()) {
         retire(stream);
         if (method === op.GET_STATE) return deliver(200, stoppedState());

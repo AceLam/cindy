@@ -4108,7 +4108,39 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
     CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   ];
+  async function saveAgentNetEnabled(enabled: boolean, check?: () => void) {
+    await settings.updateDeviceLinkSetting('agentNetEnabled', () => {
+      assertCurrent();
+      refuseControlWhileHeld();
+      check?.();
+      return enabled;
+    });
+    sync();
+  }
+  let webStartup: Promise<void> | undefined;
+  async function startWebAgentNet(check: () => void): Promise<void> {
+    const value = readControlForGuardedRequest();
+    if (!agentNet || value.agentNetEnabled !== false || value.agentNetRemoved || issue === 'device-removed') return;
+    const hold = deps.profileHoldGeneration?.();
+    const checkWebStartup = () => {
+      check();
+      assertCurrent();
+      deps.maintenance?.assertAccepting();
+      refuseHostSettingWrite();
+      refuseControlWhileHeld();
+      if (hold !== deps.profileHoldGeneration?.() || delegatedToDaemon || !deps.canRegister()
+        || issue === 'device-removed' || readControlForGuardedRequest().agentNetRemoved)
+        throwIpcError('PRECONDITION_FAILED', 'Device Link is unavailable');
+    };
+    if (await agentNet.removedFromAccount()) return;
+    checkWebStartup();
+    await saveAgentNetEnabled(true, checkWebStartup);
+  }
   const webController = {
+    prepare(check: () => void): Promise<void> | undefined {
+      if (!agentNet || !current() || delegatedToDaemon || !deps.canRegister() || deps.profileHold?.() || !hostOwnsSettings()) return;
+      return webStartup ??= startWebAgentNet(check).catch(error => { webStartup = undefined; throw error; });
+    },
     enabled: () => current() && !closed && !delegatedToDaemon && deps.canRegister()
       && !deps.profileHold?.() && Boolean(agentNet?.active()) && readControlForGuardedRequest().agentNetEnabled === true,
     subscription: (topics: string[]) => ({ topics, controllerName: deviceName(), capabilities: webCapabilities }),
@@ -4813,12 +4845,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       assertCurrent();
       const rejoin = removed ? (await this.rejoin({ agentNet: true })).rejoin : undefined;
       assertCurrent();
-      await settings.updateDeviceLinkSetting('agentNetEnabled', () => {
-        assertCurrent();
-        refuseControlWhileHeld();
-        return enabled;
-      });
-      sync(); return { ...this.state(), ...(rejoin ? { rejoin } : {}) };
+      await saveAgentNetEnabled(enabled);
+      return { ...this.state(), ...(rejoin ? { rejoin } : {}) };
     },
     async rejoin(options?: { agentNet?: boolean }) {
       try {

@@ -41,6 +41,7 @@ function fixture() {
   const calls: Call[] = [];
   const context = {
     calls, observers, owner: { ...initial }, enabled: true, revoked: false, holds: 0, current: true,
+    prepare: async () => {},
     respond: async (_call: Call, _guard: DeviceDirectoryReadGuard): Promise<InvokeResultPayload> =>
       ({ ok: true, result: { ok: true } }),
     emit(event: WebDeviceEvent) { for (const send of observers) send(event); },
@@ -52,6 +53,7 @@ function fixture() {
     listAccountDevices: async () => ({ devices: [{ ...device, extra: 'private' }, { ...device, deviceId: 'self', isSelf: true },
       { ...device, deviceId: 'phone', platform: 'ios' }, { ...device, deviceId: 'other', app: 'other' }], accountDirectory: true as const }),
     webController: {
+      prepare: () => context.prepare(),
       enabled: () => context.enabled,
       directory: (_guard: DeviceDirectoryReadGuard, read: Parameters<typeof readWebDeviceDirectory>[0]['account']) => read(),
       subscription: (topics: string[]) => ({ topics, controllerName: 'Host', capabilities: [] as string[] }),
@@ -122,6 +124,23 @@ test('a paired browser reads the live state, directory, handshake and device cha
   context.enabled = false;
   assert.equal((await page.request(op.GET_STATE)).body.linkStatus, 'stopped');
   assert.equal((await page.invoke('maker:input:stop')).body.error, 'DEVICE_LINK_NOT_CONNECTED');
+  assert.equal(context.observers.size, 0);
+});
+
+test('web startup requires a live paired stream and rechecks its owner before opening a connection', async () => {
+  const { context, tab } = fixture();
+  const page = tab();
+  let starts = 0;
+  context.prepare = async () => { starts++; context.owner.ownerGeneration++; };
+  const stale = await page.request(op.GET_STATE, { ownerStamp: { ...initial, ownerGeneration: 0 } });
+  assert.equal(stale.body.error, 'OWNER_CHANGED');
+  assert.equal(starts, 0);
+  assert.equal((await page.request(op.GET_STATE)).body.error, 'OWNER_CHANGED');
+  assert.equal(starts, 1);
+  assert.equal(context.observers.size, 0);
+  context.owner = { ...initial };
+  context.prepare = async () => { page.disconnect?.(); };
+  assert.equal((await page.request(op.GET_STATE)).body.error, 'PERMISSION_DENIED');
   assert.equal(context.observers.size, 0);
 });
 
