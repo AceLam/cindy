@@ -17,7 +17,9 @@
 pnpm host:open
 ```
 
-命令会在后台启动定制 Host，等服务就绪后打开浏览器配对页。已有同一配置和区域的定制 Host 时，会复用它。命令结束后可以关闭终端。若仓库在 Mac 的 `~/cindy-host-web`，在任意目录也能用 `pnpm --dir ~/cindy-host-web host:open`。
+命令先检查本地网页。首次使用自动构建时会重建一次。以后只有资源缺失，或界面源码、共享代码、构建配置、依赖锁文件等发生变化时才会重建。构建失败会保留上一版网页，并在打开浏览器前退出。
+
+网页准备好后，命令会在后台启动定制 Host，等服务就绪后打开浏览器配对页。已有同一配置和区域的定制 Host 时，会复用它。命令结束后可以关闭终端。若仓库在 Mac 的 `~/cindy-host-web`，在任意目录也能用 `pnpm --dir ~/cindy-host-web host:open`。
 
 在浏览器里登录目标 Cindy 使用的账号和区域，选择要连接的电脑。新配置默认启用 Agent-Net。旧配置曾关闭时，登录后首次打开设备页会尝试开启一次。无需另开终端运行 `remote agent-net-on`。这不会打开 Host 的“允许远程控制”。已移除的设备仍需按账号流程重新加入，需要批准时请在受信任的设备上批准。
 
@@ -27,14 +29,22 @@ pnpm host:open
 
 ### 首次准备源码
 
-按项目要求准备 Node、pnpm、Git LFS 和本机依赖。在仓库根目录拉取 LFS 文件、安装依赖，准备 Agent-Net 运行文件和网页资源。已有对应产物时可以跳过相应构建。更新涉及 React 界面的代码时，请先停止旧服务，更新代码后重新执行下面最后一条网页构建命令，再运行 `pnpm host:open`。日常启动无需重复构建。
+按项目要求准备 Node、pnpm、Git LFS 和本机依赖。在仓库根目录拉取 LFS 文件、安装依赖，准备 Agent-Net 运行文件，然后启动网页。后续更新引入新依赖时，先同步依赖。
 
 ```sh
 git lfs pull
 pnpm install --frozen-lockfile
 pnpm --filter @cindy/agent-net prepare-core
-pnpm --filter desktop exec vite build --config vite.renderer.config.ts
+pnpm host:open
 ```
+
+### 更新源码版
+
+`pnpm host:open` 只检查本地文件。需要更新分支时，先在仓库根目录运行 `git pull --ff-only`。
+
+- 仅更新网页时，运行 `pnpm host:open` 即可。已打开的标签页需要刷新，浏览器连接脚本会在页面加载时按需重新打包。
+- 更新涉及 Host 服务本身时，等任务结束后运行 `pnpm start-host stop`，再运行 `pnpm host:open`，让新服务代码生效。
+- 指定了 `CINDY_HOST_WEB_DIR` 时，请自行更新该目录。命令只检查入口，不会覆盖它。
 
 ### 使用打包版
 

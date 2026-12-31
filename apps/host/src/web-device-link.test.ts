@@ -404,7 +404,9 @@ test('a stale renderer cannot open the local workspace in a device browser', asy
   fs.writeFileSync(path.join(webDir, 'index.html'), '<html><head></head><body>old workspace</body></html>');
   const entry = await fetch(origin + '/', { headers });
   assert.equal(entry.status, 503);
-  assert.match(await entry.text(), /vite build/);
+  const message = await entry.text();
+  assert.match(message, /pnpm host:open/);
+  assert.match(message, /vite build/);
   const native = await fetch(origin + '/', { headers: { authorization: 'Bearer test-token' } });
   assert.match(await native.text(), /old workspace/);
 });

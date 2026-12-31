@@ -94,9 +94,13 @@ const CODEMIRROR_OPTIMIZE_EXCLUDES = [
 function pdfjsAssetsPlugin(): Plugin {
   const pdfjsRoot = path.resolve(__dirname, '../../node_modules/pdfjs-dist');
   const assets = ['cmaps', 'standard_fonts'] as const;
+  let outDir: string;
 
   return {
     name: 'xdt-pdfjs-assets',
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir, 'pdfjs');
+    },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         if (!req.url) return next();
@@ -120,7 +124,6 @@ function pdfjsAssetsPlugin(): Plugin {
       });
     },
     async closeBundle() {
-      const outDir = path.resolve(__dirname, '.vite/renderer/main_window/pdfjs');
       await fsp.mkdir(outDir, { recursive: true });
       for (const dir of assets) {
         const src = path.join(pdfjsRoot, dir);

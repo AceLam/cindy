@@ -31,7 +31,7 @@ import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { bindConsentTransport, isConsentPath } from './agent/wave4/privacyConsentCore.js';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
-import { buildWebShim } from './web-client-build.mjs';
+import { createWebShimReader } from './web-client-build.mjs';
 import {
   HOST_DB_SLIMMING_STARTUP_PROGRESS as dbSlimmingStartup,
   HOST_MIGRATION_PROGRESS as migration,
@@ -156,7 +156,7 @@ function serveWebApp(request, response, deps, urlPath) {
     const page = body.toString('utf8');
     if (deps.remoteBrowser && !hasWebDeviceRenderer(page)) {
       response.writeHead(503, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
-      response.end(request.method === 'HEAD' ? undefined : 'Cindy Web 资源已过期。请更新 Host 网页资源。源码版请在仓库根目录运行 pnpm --filter desktop exec vite build --config vite.renderer.config.ts');
+      response.end(request.method === 'HEAD' ? undefined : 'Cindy Web 资源已过期。源码版请在仓库根目录运行 pnpm host:open 自动重建网页。手动构建可运行 pnpm --filter desktop exec vite build --config vite.renderer.config.ts');
       return;
     }
     const html = page.replace(/<head([^>]*)>/, '<head$1><script src="/boot.js"></script><script src="/shim.js"></script>');
@@ -380,7 +380,7 @@ export function createHostServer(input) {
   const readNativeWindowKey = () => (typeof deps.nativeWindowPublicKey === 'function'
     ? deps.nativeWindowPublicKey() : deps.nativeWindowPublicKey) ?? deps.resolveNativeWindowPublicKey?.();
   const service = input.service ?? createHostService(deps);
-  let shimBuild;
+  const readShim = createWebShimReader(deps);
   let stopping = false;
   let ownerPaused = false;
   let ownerDrainGeneration = 0;
@@ -879,10 +879,7 @@ export function createHostServer(input) {
               send(response, 404, { error: 'shim_missing' });
               return;
             }
-            shimBuild ??= (deps.shimPrebuilt
-              ? fs.promises.readFile(deps.shimPath, 'utf8')
-              : buildWebShim(deps.shimPath)).catch(error => { shimBuild = undefined; throw error; });
-            const shim = await shimBuild;
+            const shim = await readShim();
             response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
             response.end(request.method === 'HEAD' ? undefined : shim);
             return;
