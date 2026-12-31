@@ -1,6 +1,7 @@
 import { createRemoteReadBridge } from '../desktop/src/preload/remoteReadBridge.ts';
 import { DEVICE_LINK_INVOKE as op, DEVICE_LINK_PUSH as push } from '../desktop/src/shared/deviceLinkIpc.ts';
 import { DL_REMOTE_TERMINAL_EVENT_CHANNEL } from '../../packages/device-link/src/remoteTerminal.ts';
+import { REMOTE_DESKTOP_CHANNEL } from '../../packages/device-link/src/remoteDesktop.ts';
 import { createWebDeviceWindows } from './webDeviceWindows.js';
 
 const events = new Map([
@@ -34,11 +35,27 @@ export function createWebDeviceLink({ requestHost, ownerStamp, emit, listen, sto
       && stamp.ownerGeneration === current.ownerGeneration;
   }
 
+  async function checkDesktop(body, lifetimeSignal) {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    lifetimeSignal.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(() => controller.abort(new Error('[DEVICE_LINK_TIMEOUT] Desktop capability check')), 15_000);
+    try {
+      return await requestHost('/api/web-device-link', body, 'POST', controller.signal);
+    } finally {
+      clearTimeout(timer);
+      lifetimeSignal.removeEventListener('abort', cancel);
+    }
+  }
+
   async function invoke(method, input = {}) {
     const owner = ownerStamp();
     if (!connected || !owner.dataOwnerId) throw offline();
     const { signal } = lifetime;
-    const result = await requestHost('/api/web-device-link', { ...input, method, streamId, ownerStamp: owner }, 'POST', signal);
+    const body = { ...input, method, streamId, ownerStamp: owner };
+    const result = method === op.INVOKE && input.channel === REMOTE_DESKTOP_CHANNEL && input.args?.[0]?.op === 'capabilities'
+      ? await checkDesktop(body, signal)
+      : await requestHost('/api/web-device-link', body, 'POST', signal);
     if (signal.aborted || !matches(owner)) throw offline();
     return result;
   }

@@ -818,6 +818,7 @@ export function CloudSettingsPanel({
                       providerAuthorization &&
                       <RemoteProvidersPage
                         key={deviceId}
+                        openPlugins={webDevice() && plugins ? () => void openTab('ghosts') : undefined}
                         client={client}
                         name={name}
                         online={online}

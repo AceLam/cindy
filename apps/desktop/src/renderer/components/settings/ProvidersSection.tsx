@@ -109,7 +109,7 @@ import { isSubscriptionProvider, type SubscriptionPoolView } from '../../../shar
 import type { SubscriptionProvider } from '../../../shared/subscriptionAccounts';
 import { ProviderAccountUsageModule } from './ProviderAccountUsageModule';
 import { QuotaHoverCard } from '../status/QuotaHoverCard';
-import { isAntigravityPluginId, isAntigravityPluginName } from '@cindy/maker-shared/branding';
+import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { GoogleGeminiDetailPlanRow, isGoogleGeminiApiProvider } from './GoogleAiPlanBanner';
 import type { WizardEntry } from './AddProviderWizard';
 import type { DetectedProviderDraft } from '../../../shared/providerDetection';
@@ -120,6 +120,7 @@ import {
   type OwnRemoteProvider,
 } from './OwnRemoteProviders';
 import {
+  DevicePluginEngineDetail,
   OwnRemotePluginEngineDetail,
   OwnRemotePluginEngineRows,
   type OwnRemotePluginEngine,
@@ -2546,10 +2547,11 @@ function getOwnerSubscriptionPoolViews(owner: DataOwnerGeneration, scopeKey: str
   return map;
 }
 
-export function ProvidersSection({ routing = false, onRoutingChange, routingFallback }: {
+export function ProvidersSection({ routing = false, onRoutingChange, routingFallback, openDevicePlugins }: {
   routing?: boolean;
   onRoutingChange?: (routing: boolean) => void;
   routingFallback?: ReactNode;
+  openDevicePlugins?: () => void;
 } = {}) {
   const { api: pageApi, hooks: pageHooks, can, target } = useProvidersPageSource();
   const { t } = useTranslation();
@@ -4202,6 +4204,11 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
                   setShareManageProviderId(selectedRemote.provider.id);
                 }}
               />
+            ) : selectedEngine && pageDevice ? (
+              <DevicePluginEngineDetail
+                entry={{ key: selectedEngine.key, engine: selectedEngine, deviceId: pageDevice.deviceId, deviceName: pageDevice.deviceName }}
+                openPlugins={openDevicePlugins}
+              />
             ) : selectedEngine ? (
               <PluginEngineProviderDetail
                 engine={selectedEngine}
@@ -4370,22 +4377,19 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
                         />}
                       </div>
                     )}
-                  {target.kind === 'local' &&
+                  {(target.kind === 'local' || can('pluginEngines')) &&
                     !effectiveSelected.suspended &&
                     isGoogleGeminiApiProvider(effectiveSelected) && (
                       <GoogleGeminiDetailPlanRow
-                        antigravityInstalled={pluginEngines.some(
-                          (engine) => isAntigravityPluginId(engine.ghostId) || isAntigravityPluginName(engine.name),
-                        )}
+                        antigravityInstalled={pluginEngines.some(isAntigravityEngine)}
                         onOpenExternal={(url) => pageApi.openExternal(url)}
                         onOpenAntigravity={
                           (() => {
-                            const existingEngine = pluginEngines.find(
-                              (engine) => isAntigravityPluginId(engine.ghostId) || isAntigravityPluginName(engine.name),
-                            );
+                            const existingEngine = pluginEngines.find(isAntigravityEngine);
                             if (existingEngine) {
                               return () => selectEngine(existingEngine.key);
                             }
+                            if (target.kind === 'remote') return openDevicePlugins;
                             if (can('setup')) {
                               return () => setWizard({ entry: { kind: 'google-gemini-subscription' } });
                             }
@@ -4619,7 +4623,13 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
             setWizard(null);
             if (reason !== 'connection-failed') toast.error(t('settings.providers.custom.nameSearchUnavailable'));
           } : undefined}
-          showOfficialModelPlugins={can('pluginEngines')}
+          showOfficialModelPlugins={!pageDevice && can('pluginEngines')}
+          deviceEngines={pageDevice && can('pluginEngines') ? pluginEngines : undefined}
+          openDevicePlugins={openDevicePlugins ? () => {
+            setDialog(null);
+            setWizard(null);
+            openDevicePlugins();
+          } : undefined}
           onOpenPluginPage={(ghostInstanceId) => {
             setWizard(null);
             navigate(

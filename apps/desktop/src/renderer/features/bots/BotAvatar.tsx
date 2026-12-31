@@ -17,6 +17,7 @@ import {
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { CINDY_AVATAR_SCHEME_PREFIX, LIVE_BLACK_CAT_AVATAR, isCindyAvatarSentinel, isLiveBlackCatAvatar } from './botAvatarIdentity';
 import { useCachedCompanionAvatar, type CompanionAvatarSource } from './companionAvatarCache';
+import { webDevice } from '@/features/device-link/webDevice';
 import { AnimatedCompanionPortrait } from './animated-avatar/AnimatedCompanionPortrait';
 import { useCompanionAvatarState } from './animated-avatar/useCompanionAvatarState';
 import type { CompanionAvatarActivity } from './animated-avatar/companionAvatarState';
@@ -136,11 +137,15 @@ function ProfileAvatar({ bot, size = 'md', className, motion }: BotAvatarProps) 
   const emoji = (bot.avatar ?? '').trim();
   const bundledArtwork = BUNDLED_AVATAR_BY_SENTINEL[emoji.toLowerCase()] ?? null;
   const publicArtwork = [bot.avatarUrl, emoji].find((value) => value?.startsWith('https://')) ?? null;
-  const remoteManaged = !publicArtwork && !bundledArtwork && !!bot.deviceId && isManagedBotAvatarUrl(emoji);
-  const cacheSource: CompanionAvatarSource | null = publicArtwork ? { avatar: publicArtwork, deviceId: null }
-    : remoteManaged ? { avatar: emoji, deviceId: bot.deviceId! } : null;
+  const web = typeof window !== 'undefined' && !!window.__cindyWebDevice;
+  const deviceId = bot.deviceId ?? webDevice()?.deviceId;
+  const managed = isManagedBotAvatarUrl(emoji) ? emoji
+    : web && isManagedBotAvatarUrl(bot.avatarUrl) ? bot.avatarUrl : null;
+  const cacheSource: CompanionAvatarSource | null = publicArtwork && !web ? { avatar: publicArtwork, deviceId: null }
+    : managed && !bundledArtwork && deviceId ? { avatar: managed, deviceId } : null;
   const cached = useCachedCompanionAvatar(cacheSource);
-  const original = publicArtwork ?? bundledArtwork ?? (isManagedBotAvatarUrl(emoji) ? rewriteToRemoteMediaOrigin(emoji, bot.deviceId ? { kind: 'device', deviceId: bot.deviceId } : undefined) : null);
+  const original = publicArtwork ?? bundledArtwork ?? (!web && managed
+    ? rewriteToRemoteMediaOrigin(managed, deviceId ? { kind: 'device', deviceId } : undefined) : null);
   const waiting = cached === undefined;
   const candidates = waiting ? [] : [...new Set([cached, original].filter((value): value is string => !!value))];
   const candidateKey = candidates.join('\n');

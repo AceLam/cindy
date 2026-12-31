@@ -15,6 +15,15 @@ const { outputFiles } = await build({
       import { createRoot } from 'react-dom/client';
       import { flushSync } from 'react-dom';
       import { useState, useSyncExternalStore } from 'react';
+      import { setDataOwnerGeneration } from './contexts/dataOwnerGeneration';
+      import { useRemoteDesktopAvailability } from './features/remote-desktop/useRemoteDesktopAvailability';
+      import { useRemotePluginEngines } from './hooks/usePluginEngines';
+      import { useCachedCompanionAvatar } from './features/bots/companionAvatarCache';
+      import { remoteProjectsStore } from './features/device-link/remoteProjectsStore';
+      import { revalidateWorkersProjection } from './features/cc-agent/hooks/workerProjectionStore';
+      import { revealOrcaWorkersTab } from './features/right-sidebar/plugins/orca-workers/actions';
+      import { getBucket } from './features/right-sidebar/store';
+      import { scanAtResources } from './lib/atResourceService';
       import { initReactI18next } from 'react-i18next';
       import i18n from 'i18next';
       import { WebDeviceGate, WebDeviceStatus } from './features/device-link/WebDeviceGate';
@@ -32,6 +41,20 @@ const { outputFiles } = await build({
       const root = createRoot(document.getElementById('root'));
       const status = createRoot(document.body.appendChild(document.createElement('div')));
       const show = element => flushSync(() => root.render(element));
+      function Probe({ id }) {
+        const { checking, available, reason, retry } = useRemoteDesktopAvailability(id);
+        window.probe = { checking, available, reason };
+        window.retryProbe = retry;
+        return null;
+      }
+      function Installed({ id }) {
+        window.pluginCatalogue = useRemotePluginEngines(id, true);
+        return null;
+      }
+      function Avatar({ avatar, deviceId }) {
+        const url = useCachedCompanionAvatar({ avatar, deviceId });
+        return <span data-avatar={url ?? ''}/>;
+      }
       function SignIn({ client }) {
         const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
         window.auth = useCloudAuthorization({
@@ -49,6 +72,20 @@ const { outputFiles } = await build({
       }
       window.ui = {
         drafts,
+        setDataOwnerGeneration,
+        scanAtResources,
+        probe(id) { show(<Probe id={id} />); },
+        installed(id) { show(<Installed id={id} />); },
+        avatars(avatar, id) {
+          show(avatar ? <><Avatar avatar={avatar} deviceId={id} /><Avatar avatar={avatar} deviceId={id} /></> : null);
+        },
+        async team(deviceId, lead) {
+          const result = await revealOrcaWorkersTab(lead);
+          remoteProjectsStore.pinSessionOrigin(deviceId, lead);
+          const { tabs, activeTabId } = getBucket(lead);
+          const { workers } = await revalidateWorkersProjection(lead);
+          return { result, tabs, activeTabId, workers };
+        },
         preferences(client, tab = 'general', refresh = 0) {
           show(<ConfirmDialogProvider><Preferences client={client} initial={tab} refresh={refresh} /></ConfirmDialogProvider>);
         },

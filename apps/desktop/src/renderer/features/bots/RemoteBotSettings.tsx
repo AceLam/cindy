@@ -27,6 +27,7 @@ import { cn } from '@/lib/utils';
 import { BotModelChainEditor } from './BotModelChainEditor';
 import { BotPortraitPicker } from './BotPortraitPicker';
 import { BotAvatar } from './BotAvatar';
+import { webDevice } from '@/features/device-link/webDevice';
 import { isManagedBotAvatarUrl, isSupportedBotAvatarValue } from '../../../shared/botAvatarValue';
 import { rewriteToRemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
 import type { RemoteBot } from './remoteBotRoster';
@@ -107,7 +108,7 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
   editorScope.current = `${resourceId}:${page}`;
   const hostAvatar = data?.resource.display.avatar;
   const hostAvatarPreview =
-    hostAvatar && isManagedBotAvatarUrl(hostAvatar.value)
+    !webDevice() && hostAvatar && isManagedBotAvatarUrl(hostAvatar.value)
       ? rewriteToRemoteMediaOrigin(hostAvatar.value, { kind: 'device', deviceId: bot.deviceId })
       : undefined;
   const panel = data?.panels.find((item) => item.id === page);

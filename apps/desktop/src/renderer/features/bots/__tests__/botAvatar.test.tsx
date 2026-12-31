@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 vi_mock_react_i18next();
 function vi_mock_react_i18next() {
@@ -208,6 +208,30 @@ describe('Local copies of avatars held elsewhere', () => {
     Object.defineProperty(window, 'electronAPI', { configurable: true, writable: true, value: { maker: { resolveCompanionAvatar: fn } } });
     return fn;
   };
+
+  it('uses the selected Web computer’s image in the roster and in settings before public artwork', async () => {
+    const device = { deviceId: 'laptop' };
+    const release = vi.fn();
+    const revoke = vi.fn();
+    const resolve = install(async () => 'blob:selected-image');
+    vi.stubGlobal('__cindyWebDevice', { getSnapshot: () => ({ phase: 'connected', device }), subscribe: () => release });
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { revokeObjectURL: revoke }));
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const { container, unmount } = render(<>
+      <BotAvatar bot={{ name: 'Miao', avatar: copy, avatarUrl: cloud }} />
+      <BotAvatar bot={{ name: 'Miao', avatarUrl: copy, deviceId: device.deviceId }} />
+    </>);
+    await act(async () => { await resolve.mock.results[0]!.value; });
+    expect(container.querySelectorAll('img[src="blob:selected-image"]')).toHaveLength(2);
+    expect(resolve).toHaveBeenCalledOnce();
+    expect(resolve).toHaveBeenCalledWith({ avatar: copy, deviceId: device.deviceId });
+    fireEvent.error(container.querySelector('img')!);
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(cloud);
+    unmount();
+    await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith('blob:selected-image'));
+    expect(revoke).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledTimes(2);
+  });
 
   it('shows the local copy first', async () => {
     install(async () => copy);

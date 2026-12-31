@@ -73,6 +73,18 @@ const searchBox = () =>
   screen.getByRole('textbox', { name: 'newChat.atMention.typeToSearchFiles' });
 
 describe('「+」面板的搜索框', () => {
+  it('资源目录不可用时保留可用操作和重试入口，并显示本地化提示', () => {
+    const retry = vi.fn();
+    render(<AtMentionPanel
+      query="" state={{ kind: 'error', message: 'PROJECT_NOT_REGISTERED' }} entries={ENTRIES}
+      focusedIndex={0} onFocusedIndexChange={vi.fn()} onSelect={vi.fn()} onClose={vi.fn()} onRetry={retry}
+    />);
+    expect(screen.getByText('bots.groupChat.settings.projectDirNotRegistered')).toBeTruthy();
+    expect(screen.getByText('Add files')).toBeTruthy();
+    fireEvent.click(screen.getByText('newChat.atMention.scanFailed · newChat.atMention.retry'));
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
   it('打开即聚焦,输入即回报搜索词', () => {
     render(<Harness />);
     const box = searchBox();

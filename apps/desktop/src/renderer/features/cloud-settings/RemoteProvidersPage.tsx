@@ -5,6 +5,10 @@ import { useTranslation } from 'react-i18next';
 import { LocalModelCatalogNotice } from '@/components/new-chat/LocalModelCatalogNotice';
 import { ModelSettingsSourceContext } from '@/components/settings/modelSettingsSource';
 import { ProvidersSection } from '@/components/settings/ProvidersSection';
+import { DevicePluginEngineDetail, OwnRemotePluginEngineRows } from '@/components/settings/OwnRemotePluginEngines';
+import { webDevice } from '@/features/device-link/webDevice';
+import { useRemotePluginEngines } from '@/hooks/usePluginEngines';
+import { isPureHostRoutedPluginEngine } from '../../../shared/pluginEngines';
 import { ProvidersPageSourceProvider } from '@/components/settings/providersPageSource';
 import { ProviderSetupSourceContext } from '@/components/settings/providerSetupSource';
 import { Button } from '@/components/ui/button';
@@ -18,6 +22,7 @@ import { useCloudProviderCatalog } from './cloudProviderCatalog';
 import { useCloudProviderSetup } from './cloudProviderSetup';
 import { remoteModelGroupsTarget, useRemoteModelGroupsStore } from './remoteModelGroupsTarget';
 import {
+  type RemoteProvidersData,
   RemoteProvidersDataProvider,
   remoteProvidersPageReadable,
   useRemoteProvidersPageSource,
@@ -26,9 +31,16 @@ import { useCloudAuthorization, type CloudAuthorizationProps } from './useCloudA
 
 type Props = CloudAuthorizationProps & {
   deviceId: string;
+  openPlugins?: () => void;
 };
 
 export function RemoteProvidersPage(props: Props) {
+  const bound = !props.trial && webDevice()?.deviceId === props.deviceId;
+  const { engines, settled } = useRemotePluginEngines(
+    bound ? props.deviceId : undefined, true, bound && props.active && props.online,
+  );
+  const pluginCatalogue = useMemo(() => bound ? { engines, settled } : undefined, [bound, engines, settled]);
+  const [pluginKey, selectPlugin] = useState<string | null>(null);
   const catalog = useCloudProviderCatalog({
     deviceId: props.deviceId,
     online: props.online,
@@ -40,12 +52,24 @@ export function RemoteProvidersPage(props: Props) {
     !props.deviceId ||
     catalog.status === 'unsupported' ||
     (catalog.status === 'ready' && !remoteProvidersPageReadable(catalog.supportedOps, catalog.shareActions))
-  )
+  ) {
+    const entries = (pluginCatalogue?.engines ?? []).filter(engine => !isPureHostRoutedPluginEngine(engine))
+      .map(engine => ({ key: engine.key, engine, deviceId: props.deviceId, deviceName: props.name }));
+    const selected = entries.find(entry => entry.key === pluginKey) ?? entries[0];
     return (
       <div className="h-full overflow-y-auto pb-32">
         <CloudProviderAuthorization {...props} />
+        {selected && props.active && props.online && (
+          <SettingsCard className="mt-4 flex min-h-[340px]">
+            <div className="w-[224px] shrink-0 border-r border-[var(--settings-theme-card-border)] p-2">
+              <OwnRemotePluginEngineRows entries={entries} selectedKey={selected.key} onSelect={selectPlugin} showHarness />
+            </div>
+            <DevicePluginEngineDetail entry={selected} openPlugins={props.openPlugins} />
+          </SettingsCard>
+        )}
       </div>
     );
+  }
   if (catalog.status === 'unavailable')
     return (
       <RemoteProvidersFrame>
@@ -59,7 +83,7 @@ export function RemoteProvidersPage(props: Props) {
       </RemoteProvidersFrame>
     );
   if (catalog.status !== 'ready') return <RemoteProvidersFrame />;
-  return <RemoteProvidersContent key={props.deviceId} {...props} catalog={catalog} />;
+  return <RemoteProvidersContent key={props.deviceId} {...props} catalog={catalog} pluginCatalogue={pluginCatalogue} />;
 }
 
 function RemoteProvidersFrame({ children }: { children?: ReactNode }) {
@@ -78,9 +102,10 @@ function RemoteProvidersFrame({ children }: { children?: ReactNode }) {
 
 function RemoteProvidersContent({
   catalog,
+  pluginCatalogue,
   ...props
-}: CloudAuthorizationProps & {
-  deviceId: string;
+}: Props & {
+  pluginCatalogue?: RemoteProvidersData['pluginCatalogue'];
   catalog: ReturnType<typeof useCloudProviderCatalog>;
 }) {
   const { t } = useTranslation();
@@ -123,6 +148,7 @@ function RemoteProvidersContent({
   );
   const { source, data, modelSettings, shareSource } = useRemoteProvidersPageSource({
     deviceId: props.deviceId,
+    pluginCatalogue,
     deviceName: props.name,
     online: props.online,
     active: props.active,
@@ -146,7 +172,8 @@ function RemoteProvidersContent({
                 style={props.online ? undefined : { opacity: 0.5 }}
               >
                 <ModelGroupsTargetContext.Provider value={modelGroupsTarget}>
-                  <ProvidersSection routing={routing && smartRouting} onRoutingChange={setRouting} routingFallback={routingFallback} />
+                  <ProvidersSection routing={routing && smartRouting} onRoutingChange={setRouting} routingFallback={routingFallback}
+                    openDevicePlugins={props.openPlugins} />
                 </ModelGroupsTargetContext.Provider>
               </section>
             </ProvidersPageSourceProvider>

@@ -5,7 +5,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { ProviderView } from '@cindy/model-providers';
 
@@ -367,6 +367,67 @@ const scenarios = [
 ] as const;
 
 describe('remote providers page', () => {
+  it.each(['full', 'sign-in only'])('shows the selected Web computer’s installed engine on the %s page', async (mode) => {
+    const engine = {
+      key: 'agy:agy', ghostId: 'agy', harnessId: 'agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity',
+      models: [{ id: 'gemini', displayName: 'Gemini on the selected computer' }], availability: { state: 'available' },
+      remoteUse: { supported: true, enabled: false },
+    };
+    const channels: string[] = [];
+    const openPlugins = vi.fn();
+    instanceValues.presets = { presets: [] };
+    const manage = vi.fn(async () => ({ kind: 'page', section: 'providers', items: [] }));
+    const peer = instance([xd, custom], mode === 'full' ? allOps : ['list'], ALL_SHARE_ACTIONS);
+    vi.stubGlobal('__cindyWebDevice', { getSnapshot: () => ({ phase: 'connected', device: { deviceId: DEVICE } }) });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      usePluginEnginesModule.resetPluginEnginesStoreForTests();
+    });
+    (window as unknown as { electronAPI: unknown }).electronAPI = recordingApi(electronCalls, {
+      'deviceLink.getState': async () => ({ linkStatus: 'online' }),
+      'deviceLink.invoke': (id, channel, args) => {
+        channels.push(String(channel));
+        if (channel === 'maker:list-plugin-engines' || channel === 'maker:refresh-plugin-engines') {
+          deviceLinkTargets.push(String(id));
+          return Promise.resolve(channel === 'maker:list-plugin-engines' ? [engine] : undefined);
+        }
+        return peer['deviceLink.invoke'](id, channel, args);
+      },
+    });
+    render(
+      <MemoryRouter>
+        <RemoteProvidersPage client={{ manage } as unknown as CloudSettingsClient} name="Cloud" online active
+          deviceId={DEVICE} openPlugins={openPlugins} />
+      </MemoryRouter>,
+    );
+    const user = userEvent.setup();
+    const rows = await screen.findByTestId(mode === 'full' ? 'plugin-engine-providers' : 'own-remote-plugin-engines');
+    const row = within(rows).getByText('Google Gemini');
+    expect(within(rows).getByText('Antigravity')).toBeTruthy();
+    await user.dblClick(row);
+    const detail = await screen.findByTestId('own-remote-plugin-engine-detail');
+    expect(within(detail).getByText('Antigravity')).toBeTruthy();
+    expect(within(detail).getByText('Gemini on the selected computer')).toBeTruthy();
+    expect(within(detail).queryByRole('switch')).toBeNull();
+    await user.click(within(detail).getByText('settings.providers.plugin.openPlugin'));
+    expect(openPlugins).toHaveBeenCalledOnce();
+    expect(channels).toContain('maker:list-plugin-engines');
+    expect(new Set(deviceLinkTargets)).toEqual(new Set([DEVICE]));
+    expect(calledLocalReads()).toEqual([]);
+    expect(new Set(localCalls())).toEqual(new Set(['onWindowHiddenChange']));
+    if (mode === 'full') {
+      await user.click(screen.getByTitle('settings.providers.addProvider'));
+      await act(() => vi.dynamicImportSettled());
+      const search = await screen.findByPlaceholderText('settings.providers.wizard.searchPlaceholder');
+      await user.type(search, '反重力');
+      const dialog = within(screen.getByRole('dialog'));
+      await user.click(dialog.getByText('Antigravity'));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(screen.getByTestId('own-remote-plugin-engine-detail')).toBeTruthy();
+      expect(new Set(localCalls())).toEqual(new Set(['onWindowHiddenChange']));
+    }
+  });
+
   it.each(scenarios)('reads only the instance and offers no change it does not run for %s', async (_name, provider) => {
     renderPage([xd, openai, custom, usageReader, anthropic], provider.id, {
       supportedOps: READ_ONLY_OPS, shareActions: READ_SHARE_ACTIONS,

@@ -135,6 +135,21 @@ function engineReady(engine: PluginEngineView): boolean {
   return engine.availability.state === 'available';
 }
 
+export function PluginEngineRowName({ engine, showHarness }: { engine: PluginEngineView; showHarness?: boolean }) {
+  const harness = showHarness && pluginEngineHarnessName(engine);
+  return (
+    <span
+      className="min-w-0 flex-1 truncate text-13 font-medium"
+      style={{ color: engine.suspended ? 'var(--text-tertiary)' : 'var(--settings-section-title)' }}
+    >
+      {engine.name}
+      {harness && harness !== engine.name && (
+        <span className="block truncate text-11 font-normal text-[var(--text-secondary)]">{harness}</span>
+      )}
+    </span>
+  );
+}
+
 export function PluginEngineProviderRows({
   engines,
   selectedKey,
@@ -144,7 +159,7 @@ export function PluginEngineProviderRows({
   selectedKey: string | null;
   onSelect: (key: string) => void;
 }) {
-  const { can } = useProvidersPageSource();
+  const { can, target } = useProvidersPageSource();
   const { t } = useTranslation();
   const rename = usePluginEngineRename();
   if (engines.length === 0) return null;
@@ -163,7 +178,7 @@ export function PluginEngineProviderRows({
               aria-current={selected}
               aria-label={label}
               onClick={() => onSelect(engine.key)}
-              onDoubleClick={can('rename') ? () => void rename(engine) : undefined}
+              onDoubleClick={target.kind === 'local' && can('rename') ? () => void rename(engine) : undefined}
               className={cn(
                 'flex w-full items-center gap-2.5 rounded-lg py-2 pl-3 pr-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)]',
                 selected
@@ -174,12 +189,7 @@ export function PluginEngineProviderRows({
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg" style={AVATAR_STYLE}>
                 <PluginEngineIcon size={14} iconDataUrl={engine.iconDataUrl} className="" />
               </span>
-              <span
-                className="min-w-0 flex-1 truncate text-13 font-medium"
-                style={{ color: engine.suspended ? 'var(--text-tertiary)' : 'var(--settings-section-title)' }}
-              >
-                {engine.name}
-              </span>
+              <PluginEngineRowName engine={engine} showHarness={target.kind === 'remote'} />
               <PluginTag size="row" />
               <span
                 aria-hidden="true"

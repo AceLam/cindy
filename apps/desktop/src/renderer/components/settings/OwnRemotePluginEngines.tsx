@@ -11,6 +11,7 @@ import {
 } from '@/components/status/QuotaHoverCard';
 import { pluginEngineUsageAccount } from '@/components/status/pluginEngineUsageAccount';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Tip } from '@/components/ui/tooltip';
 import { getDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -25,7 +26,7 @@ import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 import type { PluginEngineView } from '../../../shared/pluginEngines';
-import { PluginEngineUsage, PluginHarnessTag, PluginTag } from './PluginEngineProviders';
+import { PluginEngineRowName, PluginEngineUsage, PluginHarnessTag, PluginTag } from './PluginEngineProviders';
 import { ProviderAccountHeader } from './ProviderAccountHeader';
 import { useProviderTaskHeader, type ProviderTaskUsage } from './ProviderTasksInUse';
 import { ReadOnlyProviderModelSection } from './ReadOnlyProviderModels';
@@ -98,10 +99,12 @@ export function OwnRemotePluginEngineRows({
   entries,
   selectedKey,
   onSelect,
+  showHarness,
 }: {
   entries: readonly OwnRemotePluginEngine[];
   selectedKey: string | null;
   onSelect: (key: string) => void;
+  showHarness?: boolean;
 }) {
   const { t } = useTranslation();
   if (entries.length === 0) return null;
@@ -130,12 +133,7 @@ export function OwnRemotePluginEngineRows({
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg" style={AVATAR_STYLE}>
                 <RemoteEngineIcon engine={entry.engine} size={14} />
               </span>
-              <span
-                className="min-w-0 flex-1 truncate text-13 font-medium"
-                style={{ color: entry.engine.suspended ? 'var(--text-tertiary)' : 'var(--settings-section-title)' }}
-              >
-                {entry.engine.name}
-              </span>
+              <PluginEngineRowName engine={entry.engine} showHarness={showHarness} />
               <PluginTag size="row" />
               <span
                 aria-hidden="true"
@@ -150,20 +148,28 @@ export function OwnRemotePluginEngineRows({
   );
 }
 
-export function OwnRemotePluginEngineDetail({
-  entry,
-  taskUsage,
-  pendingShareRequests = 0,
-  onManage,
-}: {
+interface PluginDetailProps {
   taskUsage?: ProviderTaskUsage;
   entry: OwnRemotePluginEngine;
   pendingShareRequests?: number;
   onManage?: () => void;
+}
+
+export function OwnRemotePluginEngineDetail(props: PluginDetailProps) {
+  const disable = useRemoteProviderDisable();
+  return <DevicePluginEngineDetail {...props} disable={disable} />;
+}
+
+export function DevicePluginEngineDetail({
+  entry, taskUsage, pendingShareRequests = 0, onManage, openPlugins, disable,
+}: PluginDetailProps & {
+  openPlugins?: () => void;
+  disable?: ReturnType<typeof useRemoteProviderDisable>;
 }) {
   const { t } = useTranslation();
-  const disable = useRemoteProviderDisable();
   const { engine } = entry;
+  const hidden = disable ? disable.isHidden(entry.deviceId, engine.providerId) : engine.hidden;
+  const unavailable = !disable && engine.availability?.state === 'unavailable';
   const { refresh } = useRemotePluginEngines(entry.deviceId);
   useEffect(() => {
     refresh();
@@ -181,18 +187,23 @@ export function OwnRemotePluginEngineDetail({
             <span
               aria-hidden="true"
               className="h-1.5 w-1.5 shrink-0 rounded-full"
-              style={{ backgroundColor: engine.suspended ? 'var(--text-tertiary)' : 'var(--remote-status-ready)' }}
+              style={{ backgroundColor: engine.suspended || unavailable ? 'var(--text-tertiary)' : 'var(--remote-status-ready)' }}
             />
             {t(engine.suspended
               ? 'settings.providers.pill.suspended'
-              : disable.isHidden(entry.deviceId, engine.providerId)
+              : unavailable ? 'newChat.pluginEngines.unavailable' : hidden
                 ? 'settings.providers.pill.hidden'
                 : 'settings.providers.remote.statusReady')}
           </span>
+          {openPlugins && (
+            <Button variant="secondary" size="md" onClick={openPlugins}>
+              {t('settings.providers.plugin.openPlugin')}
+            </Button>
+          )}
           {onManage && (
             <ProviderShareEntryButton groupSize={null} pendingCount={pendingShareRequests} onOpen={onManage} />
           )}</>}
-        overflowMenu={(collapsed) => <DropdownMenu>
+        overflowMenu={disable ? (collapsed) => <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Tip text={t('settings.providers.detail.moreActionsAria')}>
                 <button data-provider-tasks-overflow-trigger
@@ -241,7 +252,7 @@ export function OwnRemotePluginEngineDetail({
                 )}
               </DropdownMenuItem>
             </DropdownMenuContent>
-          </DropdownMenu>}
+          </DropdownMenu> : undefined}
       />
       {taskHeader.dialog}
 
@@ -252,7 +263,9 @@ export function OwnRemotePluginEngineDetail({
         {!engine.suspended && (
           <div className="shrink-0 border-t px-5 py-3" style={{ borderColor: 'var(--settings-theme-card-border)' }}>
             <p className="text-13 leading-[1.5]" style={{ color: 'var(--settings-section-desc)' }}>
-              {t('settings.providers.remote.detailNote', { device: entry.deviceName })}
+              {unavailable ? t('settings.providers.plugin.unavailableBanner')
+                : disable ? t('settings.providers.remote.detailNote', { device: entry.deviceName })
+                  : engine.description || t('settings.providers.plugin.source')}
             </p>
           </div>
         )}
@@ -261,7 +274,7 @@ export function OwnRemotePluginEngineDetail({
             {t('settings.providers.detail.suspendedBanner')}
           </div>
         )}
-        {!engine.suspended && disable.isHidden(entry.deviceId, engine.providerId) && (
+        {!engine.suspended && hidden && (
           <div className="border-t px-5 py-3 text-13 text-[var(--text-tertiary)]" style={{ borderColor: 'var(--settings-theme-card-border)' }}>
             {t('settings.providers.remote.hiddenBanner')}
           </div>

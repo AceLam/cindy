@@ -28,6 +28,7 @@ import {
   type ReceivedSnapshot,
 } from '@/features/provider-share/providerShareStore';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
+import type { useRemotePluginEngines } from '@/hooks/usePluginEngines';
 import { RUN_LOCATION_LOCAL } from '@/lib/providerRunLocation';
 import type { CodexLoginOutcome } from '@/hooks/useCodexAuth';
 import type { ByokStatus, ModelAccessStatus } from '../../../shared/modelAccess';
@@ -96,11 +97,13 @@ export function remoteProvidersPageCan(
   supportedOps: readonly string[],
   shareActions: readonly string[] = [],
   smartRouting = false,
+  pluginEngines = false,
 ) {
   const supported = new Set(supportedOps);
   return (feature: ProvidersPageFeature): boolean => {
     if (feature === 'shareJoin') return shareActions.includes('join');
     if (feature === 'smartRouting') return smartRouting;
+    if (feature === 'pluginEngines') return pluginEngines;
     const ops = FEATURE_OPS[feature];
     return ops !== undefined && ops.every((op) => supported.has(op));
   };
@@ -141,6 +144,7 @@ function refusing<T>(answers: Record<string, unknown> = {}): T {
 
 export interface RemoteProvidersData {
   deviceId: string;
+  pluginCatalogue?: Pick<ReturnType<typeof useRemotePluginEngines>, 'engines' | 'settled'>;
   online: boolean;
   active: boolean;
   catalog: Catalog;
@@ -472,8 +476,8 @@ const remoteHooks: ProvidersPageHooks = {
   useModelGroups: useRemoteModelGroups,
   useProviderBorrow: useNoBorrow,
   useLocalProviderGroupsState: () => NO_GROUPS,
-  usePluginEngines: () => NO_ENGINES,
-  usePluginEnginesSettled: () => true,
+  usePluginEngines: () => useRemote().pluginCatalogue?.engines ?? NO_ENGINES,
+  usePluginEnginesSettled: () => useRemote().pluginCatalogue?.settled ?? true,
   useProviderTasksInUse: () => NO_TASKS,
   useSharedTaskCatalogues: () => NO_SHARED_TASK_CATALOGUES,
   useRemoteControlEnabled: () => true,
@@ -843,6 +847,7 @@ function RemoteDeviceCredit() {
 export function useRemoteProvidersPageSource({
   deviceId,
   deviceName,
+  pluginCatalogue,
   online,
   active,
   catalog,
@@ -853,6 +858,7 @@ export function useRemoteProvidersPageSource({
 }: {
   deviceId: string;
   deviceName: string;
+  pluginCatalogue?: RemoteProvidersData['pluginCatalogue'];
   online: boolean;
   active: boolean;
   catalog: Catalog;
@@ -867,6 +873,7 @@ export function useRemoteProvidersPageSource({
   const data = useMemo<RemoteProvidersData>(
     () => ({
       deviceId,
+      pluginCatalogue,
       online,
       active,
       catalog,
@@ -880,12 +887,13 @@ export function useRemoteProvidersPageSource({
       setLoginFor,
       modelGroups,
     }),
-    [deviceId, online, active, catalog, shares, reloadShares, auth, setup, xdStatus, setXdStatus, loginFor, modelGroups],
+    [deviceId, pluginCatalogue, online, active, catalog, shares, reloadShares, auth, setup, xdStatus, setXdStatus, loginFor, modelGroups],
   );
   const latest = useRef(data);
   latest.current = data;
   const supportedKey = catalog.supportedOps.join(',');
   const shareKey = catalog.shareActions.join(',');
+  const offersPlugins = !!pluginCatalogue;
   const source = useMemo<ProvidersPageSource>(
     () => ({
       target: { kind: 'remote', deviceId, deviceName },
@@ -895,10 +903,11 @@ export function useRemoteProvidersPageSource({
         supportedKey ? supportedKey.split(',') : [],
         shareKey ? shareKey.split(',') : [],
         smartRouting,
+        offersPlugins,
       ),
       DeviceCredit: RemoteDeviceCredit,
     }),
-    [deviceId, deviceName, supportedKey, shareKey, smartRouting],
+    [deviceId, deviceName, supportedKey, shareKey, smartRouting, offersPlugins],
   );
   const modelSettings = useMemo(
     () => remoteModelSettings(catalog.source, supportedKey.split(',')),

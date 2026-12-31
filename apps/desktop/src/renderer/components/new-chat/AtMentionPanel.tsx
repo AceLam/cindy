@@ -471,7 +471,9 @@ export function AtMentionPanel({
   const hasDirectoryRows = isEmptyRootQuery && directoryRows.length > 0;
   const showLoadingSkeleton = state.kind === 'loading' && entries.length === 0 && !hasDirectoryRows;
   const showErrorState = state.kind === 'error' && entries.length === 0 && !hasDirectoryRows;
-  const warning = state.kind === 'ready' ? state.warning : state.kind === 'error' && !showErrorState ? state.message : undefined;
+  const problem = state.kind === 'ready' ? state.warning : state.kind === 'error' ? state.message : undefined;
+  const message = problem === 'PROJECT_NOT_REGISTERED' ? t('bots.groupChat.settings.projectDirNotRegistered') : problem;
+  const warning = !showErrorState && message;
   const showEmptyState = !showLoadingSkeleton && !showErrorState && entries.length === 0 && !hasDirectoryRows;
 
   return (
@@ -540,7 +542,7 @@ export function AtMentionPanel({
               {t('newChat.atMention.scanFailed')}
             </div>
             <div className="text-12 text-[var(--cmd-palette-item-meta)] px-3 text-center">
-              {state.kind === 'error' ? state.message : ''}
+              {message}
             </div>
             <Button
               variant="secondary"

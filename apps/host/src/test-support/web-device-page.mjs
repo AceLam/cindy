@@ -107,7 +107,7 @@ function page(t, options = {}) {
       if (url !== '/api/web-device-link') throw new Error('Unexpected local endpoint');
       const body = JSON.parse(init.body);
       calls.push(body);
-      const response = options.respond?.(body);
+      const response = options.respond?.(body, init.signal);
       const reply = await (response === undefined ? defaults(body) : response);
       return reply instanceof Response ? reply : Response.json(reply);
     },

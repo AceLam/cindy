@@ -12,6 +12,8 @@ type Api = { resolveCompanionAvatar?: (request: { avatar: string; deviceId?: str
 let ownerKey = '';
 let resolved = new Map<string, string | null>();
 const pending = new Map<string, Promise<string | null>>();
+type WebAvatarCopy = { users: number; ready: Promise<string | null> };
+const webCopies = new WeakMap<DeviceLinkDeviceView, Map<string, WebAvatarCopy>>();
 
 function api(): Api['resolveCompanionAvatar'] | null {
   if (typeof window === 'undefined') return null;
@@ -27,6 +29,45 @@ function scoped(): Map<string, string | null> {
 }
 
 const keyOf = (source: CompanionAvatarSource) => `${source.deviceId ?? ''}\n${source.avatar}`;
+
+function watchWebAvatar(source: CompanionAvatarSource, show: (url: string | null) => void) {
+  const session = window.__cindyWebDevice!;
+  const resolve = api();
+  let release: (() => void) | undefined;
+  let device: DeviceLinkDeviceView | null = null;
+  const sync = () => {
+    const state = session.getSnapshot();
+    if (state.phase === 'closed') {
+      release?.();
+      release = undefined;
+      show(null);
+      return;
+    }
+    if (state.phase !== 'connected' || !state.device || device === state.device) return;
+    device = state.device;
+    release?.();
+    release = undefined;
+    if (!resolve || source.deviceId !== device.deviceId) return show(null);
+    const owner = getDataOwnerGeneration();
+    const copies = webCopies.get(device) ?? new Map<string, WebAvatarCopy>();
+    webCopies.set(device, copies);
+    const key = JSON.stringify([owner.dataOwnerId, owner.generation, keyOf(source)]);
+    const copy = copies.get(key) ?? { users: 0, ready: resolve(source).catch(() => null) };
+    copies.set(key, copy);
+    copy.users++;
+    let live = true;
+    void copy.ready.then(url => { if (live) show(url); });
+    release = () => {
+      live = false;
+      if (--copy.users) return;
+      copies.delete(key);
+      void copy.ready.then(url => { if (url?.startsWith('blob:')) URL.revokeObjectURL(url); });
+    };
+  };
+  sync();
+  const unsubscribe = session.subscribe(sync);
+  return () => { unsubscribe(); release?.(); };
+}
 
 function lookup(source: CompanionAvatarSource): Promise<string | null> {
   const resolve = api();
@@ -46,20 +87,24 @@ function lookup(source: CompanionAvatarSource): Promise<string | null> {
 }
 
 export function useCachedCompanionAvatar(source: CompanionAvatarSource | null): string | null | undefined {
+  const avatar = source?.avatar;
+  const deviceId = source?.deviceId;
   const key = source ? keyOf(source) : null;
-  const known = () => (source ? (api() ? scoped().get(keyOf(source)) : null) : null);
-  const [value, setValue] = useState<string | null | undefined>(known);
+  const [value, setValue] = useState(() => ({ key, url: key && api() ? scoped().get(key) : null }));
   useEffect(() => {
-    if (!source) { setValue(null); return; }
-    const hit = known();
-    setValue(hit);
+    const show = (url: string | null | undefined) =>
+      setValue(previous => previous.key === key && previous.url === url ? previous : { key, url });
+    if (!key || avatar === undefined || deviceId === undefined) { show(null); return; }
+    const request = { avatar, deviceId };
+    if (window.__cindyWebDevice) return watchWebAvatar(request, show);
+    const hit = api() ? scoped().get(key) : null;
+    show(hit);
     if (hit !== undefined) return;
     let live = true;
-    void lookup(source).then((url) => { if (live) setValue(url); });
+    void lookup(request).then((url) => { if (live) show(url); });
     return () => { live = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the source address
-  }, [key]);
-  return source ? value : null;
+  }, [avatar, deviceId, key]);
+  return source ? value.key === key ? value.url : undefined : null;
 }
 
 export function resetCompanionAvatarCacheForTests(): void {

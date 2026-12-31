@@ -1,6 +1,7 @@
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
-import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityPluginId, isAntigravityPluginName } from '@cindy/maker-shared/branding';
+import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityEngine, isAntigravityPluginId, isAntigravityPluginName, pluginEngineHarnessName } from '@cindy/maker-shared/branding';
+import type { PluginEngineView } from '../../../shared/pluginEngines';
 import { useFirstRunGuideConnectionDialog } from '@/features/first-run-guide/firstRunGuideStore';
 import { isBuiltinApiKeyProviderId } from '../../../shared/providerSecrets';
 import { BUNDLED_CATALOG, openAiSpecializedModelDefaults, providerSetupLink, providerPresetOAuth, providerPresetOAuthRuntimes, buildUserProvider, isMimoTokenPlanPreset, providerOAuthContract, githubCopilotOAuth, githubCopilotEnterpriseRuntimes, normalizeGitHubEnterpriseDomain } from '@cindy/model-providers';
@@ -107,6 +108,8 @@ interface AddProviderWizardProps {
   providers: ProviderView[];
   entry?: WizardEntry;
   showOfficialModelPlugins?: boolean;
+  deviceEngines?: readonly PluginEngineView[];
+  openDevicePlugins?: () => void;
   onOpenPluginPage?: (ghostInstanceId?: string) => void;
   onEntryUnavailable?: (reason?: 'target-unavailable' | 'connection-failed') => void;
   onOpenCustomForm: () => void;
@@ -316,6 +319,8 @@ export function AddProviderWizard({
   entry,
   onEntryUnavailable,
   showOfficialModelPlugins,
+  deviceEngines,
+  openDevicePlugins,
   onOpenPluginPage,
   onOpenCustomForm: openCustomForm,
   onClose: notifyClosed,
@@ -543,6 +548,12 @@ export function AddProviderWizard({
     [presets],
   );
   const q = query.trim().toLowerCase();
+  const matchingDeviceEngines = deviceEngines?.filter(engine => {
+    const names = [engine.name, engine.ghostId, engine.description, pluginEngineHarnessName(engine)];
+    if (isAntigravityEngine(engine)) names.push('agy', '反重力', 'Google Gemini');
+    const keywords = names.join(' ').toLowerCase();
+    return !q || q.split(/\s+/).every(part => keywords.includes(part));
+  });
   const activePluginStep = pluginStep && isDataOwnerGenerationCurrent(pluginStep.owner) ? pluginStep : undefined;
   const officialPlugins = useOfficialModelPlugins(step === 1 && !activePluginStep && !!showOfficialModelPlugins, i18n.language);
   const knownAntigravityPlugin = useMemo(
@@ -1977,6 +1988,25 @@ export function AddProviderWizard({
                         />
                       );
                     })}
+                  </>
+                )}
+                {matchingDeviceEngines && (matchingDeviceEngines.length > 0 || (!q && openDevicePlugins)) && (
+                  <>
+                    <GroupLabel>{t('settings.providers.plugin.badge')}</GroupLabel>
+                    {matchingDeviceEngines.map(engine => (
+                      <ProviderRow
+                        key={engine.providerId}
+                        icon={<PluginEngineIcon size={15} iconDataUrl={engine.iconDataUrl} />}
+                        name={engine.name}
+                        meta={isAntigravityEngine(engine) ? pluginEngineHarnessName(engine) : t('settings.providers.plugin.source')}
+                        onClick={() => onDone(engine.providerId)}
+                      />
+                    ))}
+                    {openDevicePlugins && (
+                      <Button variant="secondary" onClick={() => dialog.close(openDevicePlugins)}>
+                        {t('settings.providers.plugin.openPlugin')}
+                      </Button>
+                    )}
                   </>
                 )}
                 {showOfficialModelPlugins && (matchingPlugins.length > 0 || officialPlugins.failed || officialPlugins.hasMore || officialPlugins.loading) && (

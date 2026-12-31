@@ -2,6 +2,7 @@ import { isSharedTaskPeer } from '@cindy/device-link';
 import { createLogger } from '@/lib/logger';
 import { getDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
+import { webDeviceAtFiles } from '@/features/device-link/webDeviceAtFiles';
 import type { Session } from '@/lib/ccAgent.types';
 import { buildSessionDeepLink, strictEncodeURIComponent } from '@/lib/deepLink';
 import { normalizeSearchText } from '@cindy/maker-shared/search-text';
@@ -65,6 +66,7 @@ export function peekCachedAtBaseScan(
   includeLocalContext: boolean,
   owner: DataOwnerGeneration = getDataOwnerGeneration(),
 ): ScanResult | null {
+  if (typeof window !== 'undefined' && window.__cindyWebDevice) return null;
   const entry = atBaseScanCache.getEntry(
     atBaseScanCacheKey(workingDir, agentKind, remoteDeviceId, includeLocalContext),
     owner,
@@ -81,7 +83,7 @@ export function rememberAtBaseScan(
   result: ScanResult,
   owner: DataOwnerGeneration = getDataOwnerGeneration(),
 ): void {
-  if (!result.success) return;
+  if (!result.success || (typeof window !== 'undefined' && window.__cindyWebDevice)) return;
   atBaseScanCache.set(
     atBaseScanCacheKey(workingDir, agentKind, remoteDeviceId, includeLocalContext),
     result,
@@ -352,6 +354,21 @@ async function searchRemoteHistoricalTasks(
   }
 }
 
+async function scanRemoteWorkspace(
+  deviceId: string, agentKind: PaletteAgentKind, workingDir: string, cap: number, query?: string, sessionId?: string,
+): Promise<RawWorkspaceScan> {
+  const result = await window.electronAPI.deviceLink.invoke(deviceId, 'maker:scan-at-resources', [
+    agentKind, { workingDir, cap, query },
+  ]) as RawWorkspaceScan;
+  if (!window.__cindyWebDevice || result?.success !== false
+    || result.error !== 'Register this project directory to scan resources') return result;
+  const listing = await webDeviceAtFiles(deviceId, workingDir, sessionId);
+  if (!listing) return { ...result, error: 'PROJECT_NOT_REGISTERED' };
+  const limit = Math.min(AT_MENTION_EMPTY_WORKSPACE_SCAN_CAP, Math.max(0, cap));
+  const items = query?.trim() ? filterAtResources(listing.items, query, limit + 1) : listing.items;
+  return { success: true, items: items.slice(0, limit), truncated: listing.truncated || items.length > limit };
+}
+
 export async function scanAtResources(
   workingDir: string,
   agentKind: PaletteAgentKind,
@@ -360,7 +377,14 @@ export async function scanAtResources(
   deviceId?: string,
   context?: AtResourceScanContext,
 ): Promise<ScanResult> {
-  const includeLocalContext = context?.includeLocalContext === true;
+  const web = window.__cindyWebDevice;
+  if (web) {
+    const { device, phase } = web.getSnapshot();
+    if (!device || phase !== 'connected' || (deviceId && deviceId !== device.deviceId))
+      return { success: false, items: [], truncated: false };
+    deviceId = device.deviceId;
+  }
+  const includeLocalContext = !web && context?.includeLocalContext === true;
   const includeTaskHistory = context?.includeTaskHistory === true;
   if (deviceId && isSharedTaskPeer(deviceId)) {
     return { success: true, items: [], truncated: false };
@@ -370,10 +394,7 @@ export async function scanAtResources(
   }
   const workspacePromise: Promise<RawWorkspaceScan | null> = workingDir
     ? deviceId
-      ? (window.electronAPI.deviceLink.invoke(deviceId, 'maker:scan-at-resources', [
-          agentKind,
-          { workingDir, cap, query },
-        ]) as Promise<RawWorkspaceScan>)
+      ? scanRemoteWorkspace(deviceId, agentKind, workingDir, cap, query, context?.sessionId)
       : window.electronAPI.maker.scanAtResources(agentKind, { workingDir, cap, query }, context?.requestSource)
     : Promise.resolve(null);
   const contextPromise = includeLocalContext
@@ -557,8 +578,8 @@ function fuzzyInOrder(hay: string, needle: string): boolean {
   return i === needle.length;
 }
 
-function emptyQueryResources(items: AtResourceItem[], limit: number): AtResourceItem[] {
-  const selected: AtResourceItem[] = [];
+function emptyQueryResources<T extends AtResourceItem>(items: T[], limit: number): T[] {
+  const selected: T[] = [];
   for (const types of EMPTY_QUERY_SECTIONS) {
     let sectionCount = 0;
     for (const item of items) {
@@ -622,17 +643,17 @@ export function mergeAtResourceItems(
   return merged;
 }
 
-export function filterAtResources(
-  items: AtResourceItem[],
+export function filterAtResources<T extends AtResourceItem>(
+  items: T[],
   query: string,
   limit?: number,
-): AtResourceItem[] {
+): T[] {
   const q = normalizeSearchText(query.trim());
   const resultLimit = limit ?? (
     q ? AT_MENTION_SEARCH_RESULT_LIMIT : EMPTY_QUERY_RESULT_LIMIT
   );
   if (!q) return emptyQueryResources(items, resultLimit);
-  const scored: Array<{ item: AtResourceItem; score: number }> = [];
+  const scored: Array<{ item: T; score: number }> = [];
   for (const item of items) {
     if (item.type === 'file-picker') continue;
     const s = scoreItem(item, q);

@@ -1326,7 +1326,7 @@ import { deviceClipboard, installDeviceRenderer } from './webDeviceRenderer.js';
       if (cacheKey !== null) syncSnapshots.set(cacheKey, value);
       return sync ? value : Promise.resolve(value);
     };
-    const proxy = new Proxy(node, {
+    const proxy = new Proxy(webDeviceLink && path === 'deviceLink' ? {} : node, {
       get(_target, prop) {
         if (path === '' && prop in SYNC_VALUES) return SYNC_VALUES[prop];
         const full = path ? `${path}.${String(prop)}` : String(prop);

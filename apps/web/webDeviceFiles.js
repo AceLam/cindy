@@ -1,6 +1,7 @@
 import {
-  FILE_PEER_CHANNEL, FILE_PEER_MAX_BYTES, FILE_PEER_WRITE_BATCH_BYTES, parseFilePeerFile,
+  DL_MEDIA_FETCH_CHANNEL, FILE_PEER_CHANNEL, FILE_PEER_MAX_BYTES, FILE_PEER_WRITE_BATCH_BYTES, parseFilePeerFile,
 } from '@cindy/device-link';
+import { BOT_AVATAR_MAX_BYTES, isManagedBotAvatarUrl } from '../desktop/src/shared/botAvatarValue.ts';
 import { toWorkdirRel } from '../desktop/src/shared/workdirPath.ts';
 
 const blobLimit = 64 * 1024 * 1024;
@@ -46,6 +47,29 @@ function previewStore(workspace) {
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 const sameFile = (meta, current) => current?.type === 'file' && current.size === meta.size && current.mtimeMs === meta.mtimeMs;
 
+function decodeBlock(encoded, count) {
+  if (typeof encoded !== 'string' || encoded.length !== Math.ceil(count / 3) * 4) fail('FETCH_FAILED');
+  const raw = atob(encoded);
+  if (raw.length !== count) fail('FETCH_FAILED');
+  return Uint8Array.from(raw, ch => ch.charCodeAt(0));
+}
+
+async function readStream(peer, connection, source, check, consume) {
+  let offset = 0;
+  while (true) {
+    check();
+    const count = Math.min(FILE_PEER_WRITE_BATCH_BYTES, source.size - offset);
+    const encoded = await peer({
+      action: 'stream-read', connection, ticket: source.ticket, offset, maxBytes: Math.max(1, count),
+    });
+    check();
+    const bytes = decodeBlock(encoded, count);
+    if (count === 0) return;
+    offset += count;
+    await consume(bytes, offset);
+  }
+}
+
 function blobDownload(name, parts) {
   const url = URL.createObjectURL(new Blob(parts, { type: 'application/octet-stream' }));
   const anchor = document.createElement('a');
@@ -64,7 +88,51 @@ function blobDownload(name, parts) {
 export function webDeviceFiles(workspace, emit) {
   const transfers = new Map();
   const previews = previewStore(workspace);
+  const avatarReaders = new WeakMap();
   const invoke = (id, channel, input) => workspace.routes['deviceLink.invoke']([id, channel, [input]]);
+  function resolveAvatar(request) {
+    const { device } = workspace.api.getSnapshot();
+    const avatar = request?.avatar;
+    if (!device || !workspace.active() || request?.deviceId !== device.deviceId || !isManagedBotAvatarUrl(avatar)) return null;
+    const readers = avatarReaders.get(device) ?? [Promise.resolve(), Promise.resolve()];
+    avatarReaders.set(device, readers);
+    const next = readers.shift().then(() => readAvatar(device, avatar));
+    readers.push(next.then(() => {}, () => {}));
+    return next;
+  }
+
+  async function readAvatar(device, avatar) {
+    const { deviceId } = device;
+    const check = () => {
+      if (!workspace.active() || workspace.api.getSnapshot().device !== device) fail('CANCELLED');
+    };
+    check();
+    const type = previewTypes[avatar.split('.').at(-1)];
+    const meta = await invoke(deviceId, DL_MEDIA_FETCH_CHANNEL, { url: avatar, prepareOnly: true });
+    check();
+    if (!Number.isSafeInteger(meta?.size) || meta.size < 1 || meta.size > BOT_AVATAR_MAX_BYTES || meta.mimeType !== type)
+      return null;
+    const parts = [];
+    if (typeof meta.inlineBase64 === 'string') {
+      parts.push(decodeBlock(meta.inlineBase64, meta.size));
+    } else if (meta.transferRequired === true) {
+      const peer = input => invoke(deviceId, FILE_PEER_CHANNEL, input);
+      const { connection } = await peer({ action: 'stream-open' });
+      if (typeof connection !== 'string' || !/^[a-f0-9-]{36}$/.test(connection)) return null;
+      try {
+        check();
+        const file = parseFilePeerFile(await peer({ action: 'open', connection, url: avatar }));
+        if (file.preview || file.size !== meta.size || file.mimeType !== type
+          || (meta.version && file.version !== meta.version)) return null;
+        await readStream(peer, connection, file, check, bytes => parts.push(bytes));
+      } finally {
+        await peer({ action: 'close', connection }).catch(() => {});
+      }
+    } else return null;
+    check();
+    return URL.createObjectURL(new Blob(parts, { type }));
+  }
+
   const resolve = ({ origin, workdir, absPath }) => {
     const { device, phase } = workspace.api.getSnapshot();
     if (!device || phase !== 'connected' || origin?.kind !== 'device'
@@ -129,24 +197,11 @@ export function webDeviceFiles(workspace, emit) {
       if (source.size !== meta.size || source.preview) fail('FETCH_FAILED');
       const parts = [];
       if (handle) output = await handle.createWritable();
-      let offset = 0;
-      while (true) {
-        check();
-        const count = Math.min(FILE_PEER_WRITE_BATCH_BYTES, source.size - offset);
-        const encoded = await peer({
-          action: 'stream-read', connection, ticket: source.ticket, offset, maxBytes: Math.max(1, count),
-        });
-        check();
-        if (typeof encoded !== 'string' || encoded.length !== Math.ceil(count / 3) * 4) fail('FETCH_FAILED');
-        if (count === 0) break;
-        const raw = atob(encoded);
-        if (raw.length !== count) fail('FETCH_FAILED');
-        const bytes = Uint8Array.from(raw, ch => ch.charCodeAt(0));
+      await readStream(peer, connection, source, check, async (bytes, offset) => {
         if (output) await output.write(bytes);
         else parts.push(bytes);
-        offset += count;
         emit('fileBrowser.onTransferProgress', { requestId, phase: 'download', received: offset, total: source.size });
-      }
+      });
       const latest = await file('stat');
       check();
       if (!sameFile(meta, latest)) fail('FETCH_FAILED');
@@ -168,6 +223,7 @@ export function webDeviceFiles(workspace, emit) {
   }
 
   return {
+    'maker.resolveCompanionAvatar': ([request]) => resolveAvatar(request),
     'fileBrowser.chatStat': ([request]) => stat(request),
     'fileBrowser.chatDownload': ([request]) => transferFile(request, false),
     'fileBrowser.chatFetch': ([request]) => transferFile(request, true),
