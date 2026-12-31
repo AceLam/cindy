@@ -5317,7 +5317,13 @@ const serverDeps = {
           return signedOut;
         },
       });
-      if (errors.length) throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'Logout did not complete cleanly');
+      if (errors.length) {
+        hostLog.warn('Host logout boundary reported errors', {
+          count: errors.length,
+          errors: errors.map((e) => (e instanceof Error ? `${e.name}: ${e.message}` : String(e))),
+        });
+        throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'Logout did not complete cleanly');
+      }
       return result;
     } finally {
       try {
@@ -5865,7 +5871,13 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     runtime.storage = 'unopened';
     runtime.owner = null;
   }
-  if (errors.length) throw new AggregateError(errors, 'Owner runtime cleanup failed');
+  if (errors.length) {
+    hostLog.warn('Owner runtime cleanup reported errors', {
+      count: errors.length,
+      errors: errors.map((e) => (e instanceof Error ? `${e.name}: ${e.message}` : String(e))),
+    });
+    throw new AggregateError(errors, 'Owner runtime cleanup failed');
+  }
 }
 let startup: Promise<void> = Promise.resolve();
 let startupSettled = false;

@@ -310,7 +310,12 @@ test('delivery never retries a remote write or echoes a peer diagnostic', async 
   assert.doesNotMatch(JSON.stringify(reply), /private error/);
 });
 
-async function host(t: TestContext, remote = true, authAccounts?: Record<string, unknown>) {
+async function host(
+  t: TestContext,
+  remote = true,
+  authAccounts?: Record<string, unknown>,
+  logoutOverride?: (context: ReturnType<typeof fixture>['context']) => Promise<unknown>,
+) {
   const { context, service } = fixture();
   const webAuth = createWebAuth();
   const events = createEventHub();
@@ -319,6 +324,9 @@ async function host(t: TestContext, remote = true, authAccounts?: Record<string,
   t.after(() => fs.rmSync(webDir, { recursive: true, force: true }));
   const server = createHostServer({
     token: 'test-token', webAuth, events, readSessionOwnerStamp: () => context.owner,
+    logout: logoutOverride
+      ? () => logoutOverride(context)
+      : async () => { context.owner.dataOwnerId = ''; return { authenticated: false }; },
     webDeviceLink: remote ? service : undefined,
     ...(authAccounts ? { authAccounts } : {}),
     bootValues: { sidebar: { text: 'local-only-sidebar' },
@@ -506,4 +514,107 @@ test('paired browser can sign in via /api/auth/web-device-login only while signe
   context.owner.dataOwnerId = initial.dataOwnerId;
   const freshCookie = 'cindy_host_web=' + webAuth.exchange(webAuth.pair());
   assert.equal((await post({ ...headers, cookie: freshCookie }, { op: 'state' })).status, 403);
+});
+
+test('remote logout keeps the calling browser paired for login and /api/auth/web-device-accounts requires signed-in browser', async t => {
+  const calls: Array<{ name: string; value?: unknown }> = [];
+  const authAccounts = {
+    list: async () => { calls.push({ name: 'list' }); return { accounts: [{ accountKey: 'a', isCurrent: true }], mutationAllowed: true }; },
+    sync: async () => { calls.push({ name: 'sync' }); return { accounts: [{ accountKey: 'a', isCurrent: true }], mutationAllowed: true }; },
+    switchAccount: async (input: unknown) => {
+      calls.push({ name: 'switch', value: input });
+      if ((input as { accountKey?: string }).accountKey === 'fail') {
+        throw Object.assign(new Error('nope'), { code: 'ACCOUNT_BUSY', statusCode: 409 });
+      }
+      return { ok: true };
+    },
+  };
+  const { context, webAuth, origin, headers, cookie } = await host(t, true, authAccounts);
+  const postAccounts = (h: Record<string, string>, payload: unknown) =>
+    fetch(origin + '/api/auth/web-device-accounts', { method: 'POST', headers: h, body: JSON.stringify(payload) });
+
+  assert.equal((await postAccounts({}, { op: 'list' })).status, 401);
+  assert.equal((await postAccounts({ authorization: 'Bearer test-token' }, { op: 'list' })).status, 403);
+  assert.equal((await postAccounts({ ...headers, origin: 'https://example.org' }, { op: 'list' })).status, 403);
+  assert.equal((await postAccounts({ ...headers, 'sec-fetch-site': 'cross-site' }, { op: 'list' })).status, 403);
+  assert.equal((await postAccounts({ cookie, origin }, { op: 'list' })).status, 403);
+  assert.equal((await postAccounts(headers, { op: 'bad' })).status, 400);
+
+  assert.equal((await postAccounts(headers, { op: 'list' })).status, 200);
+  assert.equal((await postAccounts(headers, { op: 'sync' })).status, 200);
+  assert.equal((await postAccounts(headers, { op: 'switch', accountKey: 'b', interruptConfirmed: true })).status, 200);
+  const failed = await postAccounts(headers, { op: 'switch', accountKey: 'fail' });
+  assert.equal(failed.status, 409);
+  assert.deepEqual(await failed.json(), { error: 'ACCOUNT_BUSY' });
+
+  assert.deepEqual(calls, [
+    { name: 'list' },
+    { name: 'sync' },
+    { name: 'switch', value: { accountKey: 'b', interruptConfirmed: true } },
+    { name: 'switch', value: { accountKey: 'fail', interruptConfirmed: false } },
+  ]);
+
+  const logoutRes = await fetch(origin + '/api/auth/logout', { method: 'POST', headers, body: '{}' });
+  assert.equal(logoutRes.status, 200);
+  const setCookie = logoutRes.headers.get('set-cookie') ?? '';
+  assert.match(setCookie, /^cindy_host_web=[^;]+;/);
+  assert.doesNotMatch(setCookie, /Max-Age=0/);
+  const refreshedCookie = setCookie.split(';')[0]!;
+  assert.equal(webAuth.accepts(cookie), false);
+  assert.equal(webAuth.accepts(refreshedCookie), true);
+
+  context.owner.dataOwnerId = '';
+  const refreshedHeaders = { ...headers, cookie: refreshedCookie };
+  assert.equal((await postAccounts(refreshedHeaders, { op: 'list' })).status, 403);
+  const pageHtml = await (await fetch(origin + '/', { headers: { cookie: refreshedCookie, 'sec-fetch-site': 'same-origin' } })).text();
+  assert.match(pageHtml, /Original renderer/);
+  const bootJs = await (await fetch(origin + '/boot.js', { headers: { cookie: refreshedCookie, 'sec-fetch-site': 'same-origin' } })).text();
+  assert.match(bootJs, /webDeviceLogin/);
+});
+
+test('remote logout returns 200 and refreshes pairing cookie when cleanup throws after signing out', async t => {
+  const { webAuth, origin, headers, cookie } = await host(
+    t,
+    true,
+    undefined,
+    async context => {
+      context.owner.dataOwnerId = '';
+      throw new Error('cleanup boom');
+    },
+  );
+  const logoutRes = await fetch(origin + '/api/auth/logout', { method: 'POST', headers, body: '{}' });
+  assert.equal(logoutRes.status, 200);
+  const body = await logoutRes.json() as { signedOut?: boolean; serverRevoked?: boolean; warning?: string };
+  assert.equal(body.signedOut, true);
+  assert.equal(body.serverRevoked, false);
+  assert.match(body.warning ?? '', /cleanup boom/);
+  const setCookie = logoutRes.headers.get('set-cookie') ?? '';
+  assert.match(setCookie, /^cindy_host_web=[^;]+;/);
+  assert.doesNotMatch(setCookie, /Max-Age=0/);
+  const refreshedCookie = setCookie.split(';')[0]!;
+  assert.equal(webAuth.accepts(cookie), false);
+  assert.equal(webAuth.accepts(refreshedCookie), true);
+  const pageHtml = await (await fetch(origin + '/', { headers: { cookie: refreshedCookie, 'sec-fetch-site': 'same-origin' } })).text();
+  assert.match(pageHtml, /Original renderer/);
+  const bootJs = await (await fetch(origin + '/boot.js', { headers: { cookie: refreshedCookie, 'sec-fetch-site': 'same-origin' } })).text();
+  assert.match(bootJs, /webDeviceLogin/);
+});
+
+test('remote logout returns 500 and still refreshes pairing cookie when logout fails while still signed in', async t => {
+  const { webAuth, origin, headers, cookie } = await host(
+    t,
+    true,
+    undefined,
+    async () => {
+      throw new Error('still signed in');
+    },
+  );
+  const logoutRes = await fetch(origin + '/api/auth/logout', { method: 'POST', headers, body: '{}' });
+  assert.equal(logoutRes.status, 500);
+  const setCookie = logoutRes.headers.get('set-cookie') ?? '';
+  assert.match(setCookie, /^cindy_host_web=[^;]+;/);
+  assert.doesNotMatch(setCookie, /Max-Age=0/);
+  const refreshedCookie = setCookie.split(';')[0]!;
+  assert.equal(webAuth.accepts(cookie), false);
+  assert.equal(webAuth.accepts(refreshedCookie), true);
 });

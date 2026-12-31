@@ -504,7 +504,7 @@ export function createHostServer(input) {
         && deps.webAuth.accepts(request.headers.cookie);
       if (remoteBrowser && deps.webDeviceLink.signedIn()
           && !['/', '/boot.js', '/shim.js', '/events', '/connect', '/connect.js', '/web/session',
-        '/api/web-device-link', '/api/auth/state', '/api/auth/refresh', '/api/auth/logout'].includes(url.pathname)
+        '/api/web-device-link', '/api/auth/web-device-accounts', '/api/auth/state', '/api/auth/refresh', '/api/auth/logout'].includes(url.pathname)
           && !url.pathname.startsWith('/assets/')) {
         send(response, 403, { error: 'PERMISSION_DENIED', message: 'Local Host data is unavailable in remote mode' });
         return;
@@ -921,8 +921,34 @@ export function createHostServer(input) {
           send(response, 409, { error: 'owner_runtime_unavailable' }); return;
         }
         if (url.pathname === '/api/auth/logout') {
-          const result = await logout();
-          send(response, 200, result, { 'set-cookie': 'cindy_host_web=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
+          const keepPairing = remoteBrowser && Boolean(request.headers.origin)
+            && (!request.headers['sec-fetch-site'] || request.headers['sec-fetch-site'] === 'same-origin');
+          const nextCookie = () => (keepPairing
+            ? `cindy_host_web=${deps.webAuth.exchange(deps.webAuth.pair())}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`
+            : 'cindy_host_web=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
+          try {
+            const result = await logout();
+            send(response, 200, result, { 'set-cookie': nextCookie() });
+          } catch (error) {
+            log.warn('logout endpoint caught error', {
+              message: error instanceof Error ? error.message : String(error),
+              signedIn: deps.webDeviceLink?.signedIn?.() ?? null,
+            });
+            if (keepPairing && !deps.webDeviceLink.signedIn()) {
+              send(response, 200, { signedOut: true, serverRevoked: false, warning: clientErrorMessage(error) }, {
+                'set-cookie': nextCookie(),
+              });
+              return;
+            }
+            const extraHeaders = keepPairing ? { 'set-cookie': nextCookie() } : {};
+            const typed = parseTypedError(error);
+            const status = typed ? typedErrorStatus(typed.code) : null;
+            if (typed && status !== null) {
+              send(response, status, { error: typed.code, message: `[${typed.code}] ${typed.message}`, ...(typed.reason && { reason: typed.reason }) }, extraHeaders);
+              return;
+            }
+            send(response, 500, { error: 'internal_error', message: clientErrorMessage(error) }, extraHeaders);
+          }
           return;
         }
         const caller = deps.webAuth.caller?.(request.headers.cookie)
@@ -971,6 +997,50 @@ export function createHostServer(input) {
           else if (op === 'action') reply = await deps.authAccounts.dispatchLoginAction(body.action);
           else if (op === 'captcha-url') reply = await deps.authAccounts.getCaptchaChallengeUrl();
           else { send(response, 400, { error: 'INVALID_PARAMS' }); return; }
+          if (response.destroyed || response.writableEnded) return;
+          if (deps.webAuth.caller(request.headers.cookie) !== caller) {
+            send(response, 403, { error: 'PERMISSION_DENIED', message: 'Browser access expired' });
+            return;
+          }
+          send(response, 200, reply);
+          return;
+        }
+        if (url.pathname === '/api/auth/web-device-accounts') {
+          if (!deps.webDeviceLink || !deps.authAccounts) { send(response, 404, { error: 'not_found' }); return; }
+          if (!caller?.startsWith('web:') || request.headers.authorization || !request.headers.origin
+              || (request.headers['sec-fetch-site'] && request.headers['sec-fetch-site'] !== 'same-origin')
+              || !/^application\/json(?:;|$)/i.test(request.headers['content-type'] ?? '')) {
+            send(response, 403, { error: 'PERMISSION_DENIED', message: 'A paired browser is required' });
+            return;
+          }
+          if (!deps.webDeviceLink.signedIn()) {
+            send(response, 403, { error: 'PERMISSION_DENIED', message: 'Sign in required' });
+            return;
+          }
+          if (stopping || ownerPaused || logoutFlight) {
+            send(response, 409, { error: 'PRECONDITION_FAILED', message: 'Host is unavailable' });
+            return;
+          }
+          const op = body?.op;
+          let reply;
+          try {
+            if (op === 'list') reply = await deps.authAccounts.list();
+            else if (op === 'sync') reply = await deps.authAccounts.sync();
+            else if (op === 'switch') reply = await deps.authAccounts.switchAccount({
+              accountKey: body.accountKey,
+              interruptConfirmed: body.interruptConfirmed === true,
+            });
+            else { send(response, 400, { error: 'INVALID_PARAMS' }); return; }
+          } catch (error) {
+            const rawCode = error && typeof error === 'object' && typeof error.code === 'string' ? error.code : null;
+            const code = rawCode && /^[A-Z0-9_]{2,64}$/.test(rawCode) ? rawCode : 'ACCOUNT_SWITCH_FAILED';
+            const status = error && typeof error === 'object' && typeof error.statusCode === 'number'
+              && error.statusCode >= 400 && error.statusCode < 600
+              ? error.statusCode
+              : 409;
+            if (!response.destroyed && !response.writableEnded) send(response, status, { error: code });
+            return;
+          }
           if (response.destroyed || response.writableEnded) return;
           if (deps.webAuth.caller(request.headers.cookie) !== caller) {
             send(response, 403, { error: 'PERMISSION_DENIED', message: 'Browser access expired' });

@@ -142,7 +142,18 @@ pre { background:var(--surface); border:1px solid var(--border-default); padding
 .provider-code code { font-size:20px; letter-spacing:.05em; overflow-wrap:anywhere; user-select:all }
 .provider-response input { flex:1 1 250px; background:var(--surface); border:1px solid var(--border-default); padding:10px 12px }
 .provider-cancel { margin-top:14px }
+.header-actions { gap:6px; min-width:0 }
+.account-badge { max-width:220px; color:var(--text-secondary); font-size:13px; padding-right:4px }
+.account-panel { margin-top:18px; border:1px solid var(--border-default); border-radius:12px; background:var(--surface-elevated); overflow:hidden }
+.account-panel-top { padding:10px 12px 10px 16px; border-bottom:1px solid var(--border-default) }
+.account-list { display:flex; flex-direction:column }
+.account-row { width:100%; padding:13px 16px; gap:12px; border-radius:0; text-align:left }
+.account-row + .account-row { border-top:1px solid var(--border-default) }
+.account-empty { padding:14px 16px; font-size:13px }
+.account-panel-footer { border-top:1px solid var(--border-default); padding:6px 8px }
+.account-logout { width:100%; justify-content:flex-start }
 @media (max-width:760px) {
+  .account-badge { display:none }
   .toolbar { flex-wrap:wrap; padding:9px 14px; gap:6px }
   .tools { order:3; flex-basis:100%; overflow-x:auto }
   .tools button { flex:1 0 auto; font-size:12px; flex-direction:column; gap:4px; padding:7px 3px }

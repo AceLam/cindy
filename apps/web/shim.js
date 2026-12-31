@@ -803,12 +803,33 @@ import { startDevicePage } from './remote/page.js';
     'billing.getCatalog': () => STATIC.billingCatalog,
     'billing.listOrders': () => STATIC.billingOrders,
     'billing.getCurrentSubscription': () => STATIC.billingSubscription,
-    'authListAccounts': () => accountSwitcherSnapshot(),
-    'authSyncAccounts': () => accountSwitcherSnapshot(),
-    'authSwitchAccount': () => unsupported('authSwitchAccount'),
+    'authListAccounts': () => (
+      window.__cindyBoot?.webDeviceLink === true
+        ? requestHost('/api/auth/web-device-accounts', { op: 'list' })
+        : accountSwitcherSnapshot()
+    ),
+    'authSyncAccounts': () => (
+      window.__cindyBoot?.webDeviceLink === true
+        ? requestHost('/api/auth/web-device-accounts', { op: 'sync' })
+        : accountSwitcherSnapshot()
+    ),
+    'authSwitchAccount': ([accountKey, options]) => (
+      window.__cindyBoot?.webDeviceLink === true
+        ? requestHost('/api/auth/web-device-accounts', {
+          op: 'switch',
+          accountKey,
+          interruptConfirmed: options?.interruptConfirmed === true,
+        })
+        : unsupported('authSwitchAccount')
+    ),
     'authBeginAddAccount': () => ({ success: false, code: 'NOT_SUPPORTED', state: null }),
     'authCancelAddAccount': () => undefined,
-    'authLogout': async () => { const result = await hostChannels['auth.logout'](); location.replace('/connect'); return result; },
+    'authLogout': async () => {
+      const result = await hostChannels['auth.logout']();
+      eventConnection?.stop();
+      location.replace(window.__cindyBoot?.webDeviceLink ? '/' : '/connect');
+      return result;
+    },
     'authGetAccountDeletionAvailability': () => ({ success: true, value: { available: false, reason: 'not_supported' } }),
     'authRequestAccountDeletionChallenge': () => ({ success: false, code: 'NOT_SUPPORTED' }),
     'authConfirmAccountDeletion': () => ({ success: false, code: 'NOT_SUPPORTED' }),

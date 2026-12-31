@@ -66,9 +66,10 @@ function page(t, options = {}) {
       default: return {};
     }
   };
+  const user = options.user ?? { id: stamp.dataOwnerId };
   Object.assign(window, {
     TextDecoder, TextEncoder, Response, AbortController,
-    __cindyBoot: { webDeviceLink: true, auth: { ownerId: stamp.dataOwnerId, user: { id: stamp.dataOwnerId } } },
+    __cindyBoot: { webDeviceLink: true, auth: { ownerId: stamp.dataOwnerId, user } },
     open(url) { tabs.push(url); return { closed: false }; },
     async fetch(url, init) {
       urls.push(url);
@@ -79,7 +80,17 @@ function page(t, options = {}) {
           for (const phase of ['start', 'ready']) emit({ type: 'host_stream', phase, runtime: 'sample', seq: 0, reason: 'initial' });
         } }), { headers: { 'x-cindy-event-protocol': '2' } });
       }
-      if (url === '/api/auth/state') return Response.json({ authenticated: true, ...stamp, user: { id: stamp.dataOwnerId } });
+      if (url === '/api/auth/state') return Response.json({ authenticated: true, ...stamp, user });
+      if (url === '/api/auth/web-device-accounts' || url === '/api/auth/logout') {
+        const body = JSON.parse(init.body);
+        calls.push({ url, ...body });
+        if (options.authRespond) {
+          const reply = await options.authRespond(url, body);
+          return reply instanceof Response ? reply : Response.json(reply);
+        }
+        if (url === '/api/auth/logout') return Response.json({ authenticated: false });
+        return Response.json({ accounts: [], mutationAllowed: true });
+      }
       if (url !== '/api/web-device-link') throw new Error('Unexpected local endpoint');
       const body = JSON.parse(init.body);
       calls.push(body);
@@ -102,7 +113,7 @@ function page(t, options = {}) {
     get(selector).dispatchEvent(new window.Event('input'));
   };
   const drop = () => feed.close();
-  return { window, calls, urls, tabs, get, all, flush, click, type, update, drop, emit };
+  return { window, dom, calls, urls, tabs, get, all, flush, click, type, update, drop, emit };
 }
 
 export { page, stamp, device, task, taskRow, file };

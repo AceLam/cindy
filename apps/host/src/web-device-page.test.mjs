@@ -374,3 +374,103 @@ test('the desktop’s latest task configuration governs submission and an archiv
   assert.equal(p.get('.compose textarea').value, 'Never send');
   assert.match(p.get('.editor .notice').textContent, /not sent/);
 });
+
+test('the device picker lets the user inspect saved accounts and switch without leaving the page', async t => {
+  const p = page(t, {
+    authRespond(url, body) {
+      if (url === '/api/auth/web-device-accounts' && body.op === 'list') {
+        return {
+          mutationAllowed: true,
+          accounts: [
+            { accountKey: 'acc-1', displayName: 'Primary', email: 'a@example.test', isCurrent: true },
+            { accountKey: 'acc-2', displayName: 'Secondary', email: 'b@example.test', isCurrent: false },
+          ],
+        };
+      }
+      return { ok: true };
+    },
+  });
+  await p.flush();
+  assert.equal(p.calls.some(row => row.url === '/api/auth/web-device-accounts'), false);
+  await p.click('.account-switch-btn');
+  assert.equal(p.all('.account-row').length, 2);
+  assert.equal(p.all('.account-row')[0].disabled, true);
+  assert.equal(p.all('.account-row')[1].disabled, false);
+  p.all('.account-row')[1].click();
+  await p.flush();
+  assert.deepEqual(
+    p.calls.filter(row => row.url === '/api/auth/web-device-accounts').map(row => ({ op: row.op, accountKey: row.accountKey, interruptConfirmed: row.interruptConfirmed })),
+    [
+      { op: 'list', accountKey: undefined, interruptConfirmed: undefined },
+      { op: 'switch', accountKey: 'acc-2', interruptConfirmed: true },
+    ],
+  );
+  assert.equal(p.get('.account-panel'), null);
+});
+
+test('onAuthStateChange renders the account badge and sign-out suppresses disconnect notice', async t => {
+  const pendingLogout = Promise.withResolvers();
+  const p = page(t, {
+    user: { id: stamp.dataOwnerId, name: 'Alice Example', email: 'alice@example.test' },
+    authRespond(url) {
+      if (url === '/api/auth/logout') return pendingLogout.promise;
+      return { ok: true };
+    },
+  });
+  await p.flush();
+  assert.equal(p.get('.account-badge')?.textContent, 'Alice Example');
+  await p.click('.sign-out-btn');
+  p.drop();
+  await p.flush();
+  assert.doesNotMatch(p.get('.picker .notice')?.textContent ?? '', /Disconnected|连接已断开/);
+  pendingLogout.resolve({ signedOut: true, serverRevoked: false });
+  await p.flush();
+});
+
+test('sign-out on 401 redirects to / instead of showing a retry error', async t => {
+  const p = page(t, {
+    authRespond(url) {
+      if (url === '/api/auth/logout') {
+        return new Response(JSON.stringify({ error: 'unauthorized' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return { ok: true };
+    },
+  });
+  await p.flush();
+  await p.click('.sign-out-btn');
+  assert.equal(p.calls.filter(row => row.url === '/api/auth/logout').length, 1);
+  assert.doesNotMatch(p.get('.picker .notice')?.textContent ?? '', /Could not sign out|退出失败/);
+});
+
+test('loadAccounts clears stale saved accounts on 401 or PERMISSION_DENIED', async t => {
+  let fail = false;
+  const p = page(t, {
+    authRespond(url, body) {
+      if (url === '/api/auth/web-device-accounts' && body.op === 'list') {
+        return {
+          mutationAllowed: true,
+          accounts: [
+            { accountKey: 'acc-1', displayName: 'Primary', email: 'a@example.test', isCurrent: true },
+          ],
+        };
+      }
+      if (url === '/api/auth/web-device-accounts' && body.op === 'sync' && fail) {
+        return new Response(JSON.stringify({ error: 'PERMISSION_DENIED', message: 'Sign in required' }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return { ok: true };
+    },
+  });
+  await p.flush();
+  await p.click('.account-switch-btn');
+  assert.equal(p.all('.account-row').length, 1);
+  fail = true;
+  await p.click('.account-panel-top .icon-only');
+  assert.equal(p.all('.account-row').length, 0);
+  assert.match(p.get('.account-panel .notice')?.textContent ?? '', /Could not load saved accounts|无法读取已保存账号/);
+});

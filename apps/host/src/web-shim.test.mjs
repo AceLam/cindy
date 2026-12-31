@@ -173,6 +173,34 @@ test('webDeviceLogin routes login IPC to /api/auth/web-device-login and refreshe
   assert.deepEqual(b.redirects, ['/']);
 });
 
+test('webDeviceLink routes account switcher IPC to /api/auth/web-device-accounts and returns to / on logout', async () => {
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const def = browser();
+  await def.api.authLogout();
+  assert.deepEqual(def.redirects, ['/connect']);
+
+  const b = browser((url, body) => {
+    if (url === '/api/auth/web-device-accounts') {
+      if (body?.op === 'list') return { accounts: [{ accountKey: 'a', isCurrent: true }], mutationAllowed: true };
+      if (body?.op === 'sync') return { accounts: [{ accountKey: 'b', isCurrent: false }], mutationAllowed: true };
+      if (body?.op === 'switch') return { ok: true };
+    }
+    return { authenticated: false };
+  });
+  b.window.__cindyBoot = { webDeviceLink: true };
+  assert.deepEqual(plain(await b.api.authListAccounts()), { accounts: [{ accountKey: 'a', isCurrent: true }], mutationAllowed: true });
+  assert.deepEqual(plain(await b.api.authSyncAccounts()), { accounts: [{ accountKey: 'b', isCurrent: false }], mutationAllowed: true });
+  assert.deepEqual(plain(await b.api.authSwitchAccount('b', { interruptConfirmed: true })), { ok: true });
+  await b.api.authLogout();
+  assert.deepEqual(plain(b.calls.map(c => ({ url: c.url, body: c.body }))), [
+    { url: '/api/auth/web-device-accounts', body: { op: 'list' } },
+    { url: '/api/auth/web-device-accounts', body: { op: 'sync' } },
+    { url: '/api/auth/web-device-accounts', body: { op: 'switch', accountKey: 'b', interruptConfirmed: true } },
+    { url: '/api/auth/logout', body: {} },
+  ]);
+  assert.deepEqual(b.redirects, ['/']);
+});
+
 test('both auth API shapes use the same Host routes', async () => {
   const b = browser(() => ({ isAuthenticated: true }));
   await b.api.auth.getState();
