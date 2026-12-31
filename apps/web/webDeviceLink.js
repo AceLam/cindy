@@ -78,6 +78,7 @@ export function createWebDeviceLink({ requestHost, ownerStamp, emit, listen, sto
   }
 
   return {
+    child: !!windows.terminal || !!windows.values.remoteDesktopViewer,
     streamId() { streamId = window.crypto.randomUUID(); return streamId; },
     values: windows.values,
     ownerChanged() {
@@ -119,6 +120,8 @@ export function createWebDeviceLink({ requestHost, ownerStamp, emit, listen, sto
       'deviceLink.mirrorCache.getSessionList': () => ({ devices: [] }),
       'deviceLink.mirrorCache.getMessages': () => ({ messages: [] }),
       'deviceLink.mirrorCache.getPluginIcons': () => ({ refs: [], icons: {} }),
+      'deviceLink.mirrorCache.putMessages': () => undefined,
+      'deviceLink.mirrorCache.putPluginIcons': () => undefined,
     },
   };
 }

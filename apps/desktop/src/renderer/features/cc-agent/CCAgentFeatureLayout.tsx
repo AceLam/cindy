@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
-import { Outlet, useLocation, matchPath, useOutletContext } from 'react-router-dom';
+import { webDevice, webDeviceRoute } from '@/features/device-link/webDevice';
+import { Navigate, Outlet, useLocation, matchPath, useOutletContext } from 'react-router-dom';
 
 import { resolveAgentIslandVisibleSessionIdFromPath } from '@/lib/agentIslandVisibleSessionRoute';
 import { companionChatTarget } from '../bots/companionChatTarget';
@@ -26,11 +27,15 @@ export function CCAgentFeatureLayout() {
       deviceLinkDeviceId?: string | null,
     ) => void;
   } | null>();
+  const target = webDevice();
+  const redirect = target && webDeviceRoute(location.pathname, location.search, target.deviceId);
   return (
     <SplitGroup
       activeSessionId={resolveAgentIslandVisibleSessionIdFromPath(location.pathname) ?? companionChatTarget(location.pathname, location.search) ?? undefined}
     >
-      <Outlet context={shellContext} />
+      {redirect
+        ? <Navigate to={redirect} state={location.state} replace />
+        : <Outlet context={shellContext} />}
     </SplitGroup>
   );
 }

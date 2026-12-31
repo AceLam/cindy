@@ -1,3 +1,4 @@
+import { webDevice } from '@/features/device-link/webDevice';
 import { ChevronLeft } from 'lucide-react';
 import { useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -114,7 +115,12 @@ export function StatusScreen({ title, cloudSlots, openPair, openReleaseNotes, ..
   const { t } = useTranslation();
   const { signedIn, s, peerLinks, identityConflict, sshHosts, freshIds, v2 } = shell;
   const cloud = useSyncExternalStore(cloudSlots.subscribe, cloudSlots.read, cloudSlots.read);
-  const devices = signedIn ? s.devices : null;
+  const bound = webDevice();
+  const devices = useMemo(() => {
+    if (!signedIn) return null;
+    if (!bound) return s.devices;
+    return [s.devices?.find(device => device.deviceId === bound.deviceId) ?? bound];
+  }, [bound, s.devices, signedIn]);
   const selectedId = shell.page.deviceId;
   const wol = useDeviceWol(devices, selectedId);
   const control = useRemoteDeviceControlState(devices, selectedId);
@@ -169,7 +175,7 @@ export function StatusScreen({ title, cloudSlots, openPair, openReleaseNotes, ..
     active: true,
     watched: shell.page.tab === 'updates',
     devices: plannedDevices,
-    selfVersion: version,
+    selfVersion: bound ? null : version,
     selfName,
   });
   const updateNow = useUpdateNow(update);
@@ -208,7 +214,7 @@ export function StatusScreen({ title, cloudSlots, openPair, openReleaseNotes, ..
   const onSelfPage = page.tab === 'this-device';
   const allowed = signedIn && s.enabled;
   const desktop = useRemoteDesktopSetting({
-    active: signedIn,
+    active: signedIn && !bound,
     intervalMs: onSelfPage ? SELF_PAGE_POLL_MS : BACKGROUND_POLL_MS,
   });
   const permissions = useRemoteDesktopPermissions({
@@ -279,6 +285,20 @@ export function StatusScreen({ title, cloudSlots, openPair, openReleaseNotes, ..
     actions,
   };
 
+  if (bound) {
+    const entry = entryById.get(bound.deviceId);
+    return (
+      <StatusProvider value={view}>
+        <div ref={root} className="status-devices h-full overflow-y-auto bg-[var(--surface)]">
+          <div className="sr-only">{title}</div>
+          <div className="status-devices-body">
+            {entry ? <DeviceDetail entry={entry} /> : t('cloudSettings.loading')}
+          </div>
+        </div>
+        {dialogs}
+      </StatusProvider>
+    );
+  }
   return (
     <StatusProvider value={view}>
       <div ref={root} className="status-devices h-full min-h-0 w-full bg-[var(--surface)]">

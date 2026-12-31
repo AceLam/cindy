@@ -135,7 +135,8 @@ export function SchedulerPage() {
   const navigate = useNavigate();
 
   const params = useMemo(() => new URLSearchParams(location.search), [location.search]);
-  const urlDeviceParam = params.get('device');
+  const bound = window.__cindyWebDevice?.getSnapshot().device;
+  const urlDeviceParam = bound?.deviceId ?? params.get('device');
   const filterWorkingDir = params.get('workingDir');
   const focusId = params.get('focus');
   const editToken = params.get('edit');
@@ -153,7 +154,7 @@ export function SchedulerPage() {
     setUrlScopeOverride(urlExplicitScope);
   }, [urlExplicitScope]);
 
-  const rawScope = urlScopeOverride ?? savedScope;
+  const rawScope = bound?.deviceId ?? urlScopeOverride ?? savedScope;
 
   const {
     effectiveScope,
@@ -1099,8 +1100,7 @@ export function SchedulerPage() {
     [localSchedules],
   );
 
-  const showDevicePicker =
-    remoteDevices.length > 0 || effectiveScope !== LOCAL_SCHEDULE_DEVICE;
+  const showDevicePicker = !bound && (remoteDevices.length > 0 || effectiveScope !== LOCAL_SCHEDULE_DEVICE);
 
   return (
     <div className="app-wallpaper-surface flex h-full w-full flex-col bg-[hsl(var(--content-area))]">

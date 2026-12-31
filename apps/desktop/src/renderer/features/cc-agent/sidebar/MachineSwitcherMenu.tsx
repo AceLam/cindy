@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Ban, Check, ChevronDown, Loader2, Monitor, MonitorCog } from 'lucide-react';
+import { webDevice, deviceSettingsPath } from '@/features/device-link/webDevice';
+import { Ban, CalendarClock, Check, ChevronDown, Loader2, Monitor, MonitorCog, SquareTerminal, ArrowLeftRight, Boxes, Puzzle, WandSparkles } from 'lucide-react';
 import { useMatch, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -96,6 +97,7 @@ export function useMachineScopeTitle() {
       });
     }
   }
+  triggerText = webDevice()?.name ?? triggerText;
   const ariaLabel = `${triggerLabel}: ${[triggerText, triggerIdentity?.suffix, triggerIdentity?.development ? 'DEV' : undefined].filter(Boolean).join(' · ')}`;
   return { triggerText, triggerIdentity, ariaLabel, remoteSessionBootstrapLoading };
 }
@@ -152,6 +154,52 @@ export function MachineMenuItems({ onClose }: { onClose: () => void }): ReactNod
       .openRemoteDesktop({ deviceId, name })
       .catch(() => toast.error(t('remoteDesktop.connectionError')));
   };
+  const bound = webDevice();
+  if (bound) {
+    const target = { deviceId: bound.deviceId, name: bound.name };
+    const go = (path: string) => { onClose(); navigate(path); };
+    const open = (kind: 'openDeviceTerminal' | 'openRemoteDesktop') => {
+      onClose();
+      void window.electronAPI[kind](target).catch(() => toast.error(t('remoteDesktop.connectionError')));
+    };
+    return (
+      <>
+        <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => {
+          onClose();
+          openDeviceStatusModal({ tab: 'devices', focusDeviceId: target.deviceId });
+        }}>
+          <Monitor size={14} />{t('remoteDevice.menu.devicesStatus')}
+        </DropdownMenuItem>
+        <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => go(deviceSettingsPath(target.deviceId))}>
+          <MonitorCog size={14} />{t('settings.title')}
+        </DropdownMenuItem>
+        <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => go(deviceSettingsPath(target.deviceId, 'providers'))}>
+          <Boxes size={14} />{t('settings.tabs.providers')}
+        </DropdownMenuItem>
+        <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => go('/skillhub/local')}>
+          <WandSparkles size={14} />{t('settings.piPackages.resources.skill')}
+        </DropdownMenuItem>
+        <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => go('/plugins')}>
+          <Puzzle size={14} />{t('settings.tabs.ghosts')}
+        </DropdownMenuItem>
+        <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => go(deviceSettingsPath(target.deviceId, 'schedules'))}>
+          <CalendarClock size={14} />{t('remoteDevice.schedules.title')}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => open('openDeviceTerminal')}>
+          <SquareTerminal size={14} />{t('statusDevices.action.openTerminal')}
+        </DropdownMenuItem>
+        {bound.remoteDesktopEnabled !== false &&
+          <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => open('openRemoteDesktop')}>
+            <Monitor size={14} />{t('remoteDesktop.title')}
+          </DropdownMenuItem>}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={() => window.__cindyWebDevice?.leave()}>
+          <ArrowLeftRight size={14} />{t('bots.devicePicker.title')}
+        </DropdownMenuItem>
+      </>
+    );
+  }
   const settingsItems = (
     <DropdownMenuItem
       className={MENU_ITEM_CLASS}

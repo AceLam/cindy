@@ -73,7 +73,7 @@ export function MainListScopeHeader({
   const showReminder = mode === 'inbox' && sidebarContentFilterCount(filter, mode) > 0;
   const [displaySettingsOpen, setDisplaySettingsOpen] = useState(false);
   const multipleDevices = useMachineSwitcher().devices.length > 0;
-  const showDeviceChips = useSidebarDeviceView() === 'devices' && multipleDevices;
+  const showDeviceChips = useSidebarDeviceView() === 'devices' && multipleDevices && !window.__cindyWebDevice;
   return (
     <div className="flex flex-col">
       <div className="group/sidebar-header flex h-6 items-center justify-between pr-0 pl-6">

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Check, ChevronDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { webFileDownload } from '@/lib/remoteFileOpen';
 
 import { cn } from '@/lib/utils';
 import { Tip } from '@/components/ui/tooltip';
@@ -632,6 +633,7 @@ export function WorkdirBrowseSidebar({
               onNewFolder={handleNewFolder}
               onDeleteFile={handleDeleteFile}
               onCopyFilePath={handleCopyFilePath}
+              onDownloadFile={webFileDownload(deviceId, remoteHostId, workdir)}
               onRevealInFolder={remoteHostId || deviceId ? undefined : handleRevealInFolder}
               onOpenInSidebarBrowser={handleOpenInSidebarBrowser}
               onOpenInBrowser={handleOpenInBrowser}

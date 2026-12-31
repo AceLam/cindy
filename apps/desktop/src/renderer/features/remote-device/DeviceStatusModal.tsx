@@ -1,3 +1,4 @@
+import { webDevice } from '@/features/device-link/webDevice';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
@@ -83,16 +84,17 @@ export function DeviceStatusModal({ onOpenReleaseNotes }: { onOpenReleaseNotes(v
   const [cloudSlots] = useState(createCloudSlotStore);
 
   const signedIn = mode === 'cloud';
+  const bound = webDevice();
   const active = open && signedIn;
   const accountKey = signedIn && dataOwnerId ? dataOwnerId : null;
-  const relay = useSelfHostedRelayState(active);
+  const relay = useSelfHostedRelayState(active && !bound);
   const selfHosted = relay.state?.mode === 'self-hosted';
   const s = useDeviceLinkSettings(active, isAuthenticated === true && !ownerBoundaryPending && !selfHosted);
   const peerLinks = usePeerLinks(active);
   const recent = useRecentPresence(active);
   const v2 = useRemoteConnectionV2();
-  const sshHosts = useSshDeviceHosts(active);
-  const cloudEntry = useCloudComputerEntry(active);
+  const sshHosts = useSshDeviceHosts(active && !bound);
+  const cloudEntry = useCloudComputerEntry(active && !bound);
   const identityConflict = useDeviceIdentityConflict();
   const freshIds = useFreshDevices(active, accountKey, highlightNewIds);
   useConnectionResultToasts(active && !pathname.startsWith('/settings'));
@@ -132,7 +134,7 @@ export function DeviceStatusModal({ onOpenReleaseNotes }: { onOpenReleaseNotes(v
             <Dialog.Description className="sr-only">{t('remoteDevice.statusModal.description')}</Dialog.Description>
             <CloudSlotSource
               store={cloudSlots}
-              enabled={active}
+              enabled={active && !bound}
               devices={s.devices}
               listFailed={s.listError !== null}
               entry={cloudEntry}
@@ -157,7 +159,7 @@ export function DeviceStatusModal({ onOpenReleaseNotes }: { onOpenReleaseNotes(v
               cloudSlots={cloudSlots}
               sshHosts={sshHosts}
               identityConflict={identityConflict}
-              page={{ tab, deviceId, pane }}
+              page={bound ? { tab: 'devices', deviceId: bound.deviceId, pane: 'detail' } : { tab, deviceId, pane }}
               openPair={openPair}
               openReleaseNotes={onOpenReleaseNotes}
             />

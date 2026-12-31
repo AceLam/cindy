@@ -104,6 +104,15 @@ export const CROSS_APP_MOBILE_TO_HOST_PATTERNS = Object.freeze([
 ]);
 
 export const CROSS_APP_DESKTOP_RENDERER_TO_HOST_PATTERNS = Object.freeze([
+	"apps/desktop/src/renderer/index.html",
+	"apps/desktop/src/renderer/index.tsx",
+	"apps/desktop/src/renderer/web-device-entry.tsx",
+	"apps/desktop/src/renderer/features/device-link/WebDeviceGate.tsx",
+	"apps/desktop/src/renderer/features/device-link/web*.ts",
+	"apps/desktop/src/renderer/features/cloud-settings/Web*.tsx",
+	"apps/desktop/src/renderer/features/cloud-settings/web*.ts",
+	"apps/desktop/src/renderer/features/cloud-settings/deviceLinkClient.ts",
+	"apps/desktop/src/renderer/features/cloud-settings/useCloudAuthorization.ts",
 	"apps/desktop/src/renderer/contexts/dataOwnerGeneration.ts",
 	"apps/desktop/src/renderer/vite-env.d.ts",
 	"apps/desktop/src/renderer/lib/ccAgent.types.ts",

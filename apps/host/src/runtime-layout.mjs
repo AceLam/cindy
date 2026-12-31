@@ -113,6 +113,10 @@ export function hostRuntimeLayout() {
   };
 }
 
+export function hasWebDeviceRenderer(html) {
+  return html.includes('name="cindy-web-device" content="react-v1"');
+}
+
 export function hasAgentNetRuntimeAssets(layout, fileExists = fs.existsSync) {
   return Boolean(layout.packaged) || (fileExists(layout.agentNetWorker) && fileExists(layout.agentNetCore));
 }

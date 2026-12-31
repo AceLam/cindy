@@ -113,6 +113,20 @@ export function AppPreferenceControl() {
   } };
   useEffect(observeMemorySettingsChanges, []);
   useEffect(() => {
+    const session = window.__cindyWebDevice;
+    if (!session) return;
+    let live = true;
+    let stop: (() => void) | undefined;
+    void import('@/features/device-link/webPresentation').then(({ followWebPresentation }) => {
+      if (!live) return;
+      stop = followWebPresentation(session, (patch, active) => {
+        if (patch.themeFamily && !tryGetFamily(patch.themeFamily)) delete patch.themeFamily;
+        return current.current.apply(patch, active);
+      });
+    });
+    return () => { live = false; stop?.(); };
+  }, []);
+  useEffect(() => {
     const bridge = window.electronAPI?.appPreferenceControl;
     if (!bridge) return;
     return bridge.onRequest(async request => {

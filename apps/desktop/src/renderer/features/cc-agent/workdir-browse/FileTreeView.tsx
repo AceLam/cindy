@@ -17,6 +17,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clipboard,
+  Download,
   File,
   Globe,
   FilePlus,
@@ -80,6 +81,7 @@ export interface FileTreeViewProps {
   onNewFile?: (parentRel: string) => void;
   onNewFolder?: (parentRel: string) => void;
   onDeleteFile?: (entry: DirEntry) => void;
+  onDownloadFile?: (entry: DirEntry) => void;
   onCopyFilePath?: (entry: DirEntry) => void;
   onRevealInFolder?: (entry: DirEntry) => void;
   onOpenInFileBrowser?: (entry: DirEntry) => void;
@@ -161,6 +163,7 @@ export const FileTreeView = forwardRef<FileTreeViewHandle, FileTreeViewProps>(fu
     onNewFile,
     onNewFolder,
     onDeleteFile,
+    onDownloadFile,
     onCopyFilePath,
     onRevealInFolder,
     onOpenInFileBrowser,
@@ -201,6 +204,7 @@ export const FileTreeView = forwardRef<FileTreeViewHandle, FileTreeViewProps>(fu
         onRename ||
         onRevealInFolder ||
         canOpenEntryInBrowser(entry) ||
+        onDownloadFile ||
         onDeleteFile,
     );
   };
@@ -436,6 +440,17 @@ export const FileTreeView = forwardRef<FileTreeViewHandle, FileTreeViewProps>(fu
           },
         });
       }
+      if (onDownloadFile) {
+        actions.push({
+          key: 'download',
+          icon: Download,
+          label: t('chat.remoteFile.downloadToLocal'),
+          onSelect: () => {
+            close();
+            onDownloadFile(entry);
+          },
+        });
+      }
       if (onDeleteFile) {
         actions.push({
           key: 'delete',
@@ -454,6 +469,7 @@ export const FileTreeView = forwardRef<FileTreeViewHandle, FileTreeViewProps>(fu
     menu,
     onCopyFilePath,
     onDeleteFile,
+    onDownloadFile,
     onNewFile,
     onNewFolder,
     onOpenInBrowser,

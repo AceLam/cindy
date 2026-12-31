@@ -36,6 +36,13 @@
     }
   },
   "cloudSettings": {
+    "desktop": {
+      "lifecycleAnnouncement": "Notificações de ligação",
+      "concurrency": "Limite de simultaneidade",
+      "hiddenPlugins": "Plugins ocultos na barra lateral",
+      "replacePersona": "Introduza apenas o texto de substituição. O original fica no dispositivo.",
+      "unavailable": "Este dispositivo não suporta esta definição."
+    },
     "imConnectionDetailsUnavailable": "{{name}} não devolveu todos os detalhes da conta. Só são mostradas as informações recebidas.",
     "moreSettings": "Mais definições",
     "moreSettingsFallback": "Altere outras definições em “{{name}}”.",

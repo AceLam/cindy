@@ -12,6 +12,21 @@ import {
 import { confirmRemoteSkillMutation, isRemoteSkillApproval } from '../../desktop/src/main/device-link/remoteSkillConfirmation.js';
 import { isGithubPluginWriteInvoke } from '../../desktop/src/shared/githubReadInvoke.js';
 import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.js';
+import { CLOUD_PROVIDER_SETTINGS_CHANNEL, cloudProviderSettingsRequestSchema } from '../../desktop/src/shared/cloudProviderSettings.js';
+import { CLOUD_IM_SETTINGS_CHANNEL, cloudImSettingsRequestSchema } from '../../desktop/src/shared/cloudImSettings.js';
+import { CLOUD_MODEL_GROUPS_CHANNEL, cloudModelGroupsRequestSchema } from '../../desktop/src/shared/cloudModelGroups.js';
+import { CLOUD_PERSONALIZATION_CHANNEL, cloudPersonalizationRequestSchema } from '../../desktop/src/shared/cloudPersonalization.js';
+import { CLOUD_STORAGE_USAGE_CHANNEL, cloudStorageUsageRequestSchema } from '../../desktop/src/shared/cloudStorageUsage.js';
+
+const desktopSettings = new Map<string, {
+  safeParse(value: unknown): { success: true; data: unknown } | { success: false };
+}>([
+  [CLOUD_PROVIDER_SETTINGS_CHANNEL, cloudProviderSettingsRequestSchema],
+  [CLOUD_IM_SETTINGS_CHANNEL, cloudImSettingsRequestSchema],
+  [CLOUD_MODEL_GROUPS_CHANNEL, cloudModelGroupsRequestSchema],
+  [CLOUD_PERSONALIZATION_CHANNEL, cloudPersonalizationRequestSchema],
+  [CLOUD_STORAGE_USAGE_CHANNEL, cloudStorageUsageRequestSchema],
+]);
 
 const reserved = new Set([
   DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL, MCP_APPS_INVOKE, PLUGIN_OAUTH_CHANNEL,
@@ -86,6 +101,13 @@ export async function invokeWebDevice(
   const { channel, args, scheduling } = input;
   if (typeof channel !== 'string' || !Array.isArray(args) || args.length > 128)
     throw new WebDeviceError('INVALID_PARAMS');
+  const schema = desktopSettings.get(channel);
+  if (schema) {
+    const request = args.length === 1 && schema.safeParse(args[0]);
+    if (!request || !request.success) throw new WebDeviceError('INVALID_PARAMS');
+    assertCurrent();
+    return decodeWebDeviceReply(channel, await invoke(channel, [request.data], false));
+  }
   if (channel === REMOTE_DESKTOP_CHANNEL && args.length === 1) {
     const probe = parseRemoteDesktopRequest(args[0]);
     if (['capabilities', 'sessions', 'screens', 'forceStop', 'lockScreen'].includes(probe.op))

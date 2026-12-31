@@ -36,6 +36,13 @@
     }
   },
   "cloudSettings": {
+    "desktop": {
+      "lifecycleAnnouncement": "연결 상태 알림",
+      "concurrency": "동시 실행 한도",
+      "hiddenPlugins": "사이드바에서 숨긴 플러그인",
+      "replacePersona": "교체할 내용만 입력하세요. 원문은 기기에서 전송되지 않습니다.",
+      "unavailable": "이 기기에서는 이 설정을 지원하지 않습니다."
+    },
     "imConnectionDetailsUnavailable": "{{name}}에서 계정 상세 정보를 모두 제공하지 않았습니다. 반환된 정보만 표시합니다.",
     "moreSettings": "추가 설정",
     "moreSettingsFallback": "그 밖의 설정은 “{{name}}”에서 변경하세요.",

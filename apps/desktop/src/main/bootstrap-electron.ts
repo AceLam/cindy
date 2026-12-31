@@ -7064,7 +7064,7 @@ function parseOptionalDeviceLinkDeviceId(value: unknown): string | null | undefi
 }
 
 const registerIpcHandlers = () => {
-  if (getInstanceConfig()) {
+  if (!hostClientMode || getInstanceConfig()) {
     configureAdditionalSettingsRuntime({
       chatEmbedding: {
         context: chatEmbeddingDefaultContext,

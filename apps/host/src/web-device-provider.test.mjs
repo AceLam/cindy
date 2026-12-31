@@ -6,7 +6,8 @@ import { DEVICE_REMOTE_SETTINGS_CHANNEL as channel } from '@cindy/device-link';
 import { createSettingsManagement } from '../../desktop/src/main/host-settings/management.ts';
 import { openManagementAuthorization } from '../../desktop/src/main/host-settings/managementAuthorization.ts';
 import { invokeWebDevice } from './web-device-invoke.ts';
-import { page, device } from './test-support/web-device-page.mjs';
+import { device } from './test-support/web-device-page.mjs';
+import { renderer } from './test-support/web-device-renderer.mjs';
 
 const scope = { version: 1, runtimeId: 'remote-instance', ownerGeneration: 91, domains: [],
   managementV1: true, runtimeKind: 'desktop' };
@@ -27,7 +28,7 @@ async function setup(t, options = {}) {
   const timers = [];
   const item = provider();
   const challenge = options.prompt ?? prompt();
-  const p = page(t, { timers, respond(body) {
+  const p = renderer(t, { timers, respond(body) {
     if (body.channel !== channel) return;
     return invokeWebDevice(body, async (name, args) => {
       assert.equal(name, channel);
@@ -48,15 +49,42 @@ async function setup(t, options = {}) {
     }, () => {});
   } });
   await p.flush();
-  await p.click('.device-row');
+  await p.session.select(device.deviceId);
+  const client = p.ui.settings();
+  const auth = () => p.window.auth;
+  const load = async () => {
+    p.ui.auth(client);
+    await p.flush();
+  };
+  const start = async () => {
+    if (!auth()) await load();
+    const item = auth().items[0];
+    if (!item) throw new Error('Missing provider action');
+    await auth().run(item, item.actions[0]);
+    await p.flush();
+  };
+  const fill = value => p.ui.flush(() => auth().setCallback(value));
   return {
-    ...p, timers, item,
-    start: async () => { await p.click('.provider-button'); await p.click('.provider-start'); },
+    ...p, timers, item, client, auth, load, start, fill,
+    async submit(value) {
+      fill(value);
+      await auth().operate('respond');
+      await p.flush();
+    },
     sent: kind => commands.filter(c => c.operation === kind),
-    async tick() {
-      const timer = timers.shift();
-      assert.equal(timer?.ms, 2000);
-      timer.run();
+    async tick(ms) {
+      const index = timers.findIndex(timer => timer.ms === ms);
+      assert.notEqual(index, -1, 'missing ' + ms + ' ms timer among ' + timers.map(timer => timer.ms));
+      timers.splice(index, 1)[0].run();
+      await p.flush();
+    },
+    async visibility(visible) {
+      const doc = p.window.document;
+      Object.defineProperties(doc, {
+        hidden: { configurable: true, value: !visible },
+        visibilityState: { configurable: true, value: visible ? 'visible' : 'hidden' },
+      });
+      doc.dispatchEvent(new p.window.Event('visibilitychange'));
       await p.flush();
     },
   };
@@ -95,43 +123,57 @@ test('the selected desktop receives one matching callback through its real manag
     return result;
   } });
   assert.equal(p.sent('list').length, 0);
-  p.type('.compose textarea', 'Keep this draft');
   await p.start();
-  await p.tick();
-  const link = p.get('.provider-login');
-  assert.equal(link.href, url);
-  assert.equal(link.target, '_blank');
-  assert.equal(link.rel, 'noopener noreferrer');
-  assert.equal(link.referrerPolicy, 'no-referrer');
-  assert.equal(p.get('.provider-destination strong').textContent, device.name);
-  const input = p.get('.provider-response input');
-  assert.equal(input.type, 'password');
-  assert.equal(input.autocomplete, 'off');
+  if (!p.auth().prompt) await p.tick(1000);
+  assert.equal(p.auth().prompt.url, url);
+  assert.equal(p.tabs[0], url);
   const value = endpoint + '?code=synthetic&state=expected';
-  p.type('.provider-response input', value);
-  await p.tick();
-  assert.equal(p.get('.provider-response input'), input);
-  assert.equal(input.value, value);
-  const send = p.get('.provider-submit');
-  send.click();
-  send.click();
-  assert.equal(input.value, '');
-  await delivered.promise;
+  p.fill(value);
+  await p.tick(p.timers.some(timer => timer.ms === 1000) ? 1000 : 1500);
+  assert.equal(p.auth().callback, value);
+  const request = p.auth().operate('respond');
+  await p.auth().operate('respond');
+  await request;
   await p.flush();
+  assert.equal(p.auth().callback, '');
+  assert.equal(p.sent('respond').length, 1);
+  await delivered.promise;
+  await completed.promise;
+  if (p.auth().busy) await p.tick(1000);
   assert.deepEqual(received, ['/callback?code=synthetic&state=expected']);
   assert.deepEqual(p.sent('respond'), [{ operation: 'respond', operationId: p.sent('run')[0].operationId, value }]);
   assert.equal(p.sent('run').length, 1);
-  assert.match(p.get('.provider-status').textContent, /Signed in/);
-  assert.equal(p.get('.provider-response'), null);
+  assert.equal(p.auth().operation.phase, 'succeeded');
+  assert.equal(p.auth().prompt, undefined);
   assert.ok(p.calls.filter(c => c.channel === channel).every(c => c.deviceId === device.deviceId));
-  assert.equal(p.window.localStorage.length + p.window.sessionStorage.length, 0);
-  assert.doesNotMatch(JSON.stringify([p.urls, p.window.__cindyRpc, p.window.__cindyErrors, p.get('main').textContent]),
+  assert.equal(p.persistent.local.length + p.persistent.session.length, 0);
+  assert.equal(p.window.localStorage.length, 1);
+  assert.equal(p.window.localStorage.key(0), 'confirm-dialog.cleanup.v1');
+  assert.equal(p.window.localStorage.getItem('confirm-dialog.cleanup.v1'), '1');
+  assert.equal(p.window.sessionStorage.length, 0);
+  assert.doesNotMatch(JSON.stringify([p.urls, p.window.__cindyRpc, p.window.__cindyErrors, p.get('body').textContent]),
     /synthetic|private confirmation|state=expected/);
-  await p.click('.provider-button');
-  assert.equal(p.get('.compose textarea').value, 'Keep this draft');
 });
 
-test('provider pages expose only sign-in actions and new accounts are created only after an explicit click', async t => {
+test('the original provider panel names the remote computer and protects the callback field', async t => {
+  const p = await setup(t);
+  p.ui.providers(p.client);
+  await p.flush();
+  assert.match(p.get('section').textContent, /OpenAI/);
+  assert.match(p.get('section').textContent, /Remote A/);
+  assert.equal(p.sent('run').length, 0);
+  await p.press('settings.providers.button.authorize');
+  const input = p.get('#cloud-auth-callback');
+  assert.equal(input.type, 'password');
+  assert.equal(input.autocomplete, 'off');
+  assert.equal(p.tabs[0], login());
+  await p.press('settings.providers.button.cancel');
+  assert.equal(p.get('#cloud-auth-callback'), null);
+  assert.equal(p.sent('cancel')[0].operationId, p.sent('run')[0].operationId);
+  assert.equal(p.sent('respond').length, 0);
+});
+
+test('provider pagination offers only eligible actions and requires an explicit sign-in', async t => {
   const available = provider();
   const existing = { ...provider(), id: 'provider:anthropic', label: 'Claude', status: 'connected' };
   const p = await setup(t, { manage(command) {
@@ -143,96 +185,84 @@ test('provider pages expose only sign-in actions and new accounts are created on
     ];
     return { kind: 'page', section: 'providers', offset: command.offset, items, nextOffset: command.offset ? undefined : 4 };
   } });
-  await p.click('.provider-button');
+  await p.load();
   assert.deepEqual(p.sent('list').map(c => c.offset), [0, 4]);
-  assert.deepEqual(p.all('.provider-start').map(b => b.textContent), ['Add and sign in', 'Reconnect']);
+  assert.deepEqual(Array.from(p.auth().items, item => item.id), [existing.id, available.id]);
   assert.equal(p.sent('run').length, 0);
-  p.all('.provider-start')[1].click();
-  await p.flush();
+  await p.start();
   assert.equal(p.sent('run')[0].actionId, existing.actions[0].id);
   assert.deepEqual(p.sent('run')[0].values, {});
-  const stale = p.get('.provider-submit');
-  p.type('.provider-response input', answer);
-  await p.click('.provider-cancel');
-  assert.equal(p.sent('cancel')[0].operationId, p.sent('run')[0].operationId);
-  stale.click();
+  const stale = p.auth().operate;
+  p.fill(answer);
+  await p.auth().operate('cancel');
   await p.flush();
+  await stale('respond');
+  assert.equal(p.sent('cancel')[0].operationId, p.sent('run')[0].operationId);
   assert.equal(p.sent('respond').length, 0);
-  assert.equal(p.get('.provider-login'), null);
-  assert.match(p.get('.provider-status').textContent, /cancelled/);
+  assert.equal(p.auth().prompt, undefined);
 });
 
-test('a device code is completed by the selected computer without sending a callback', async t => {
+test('the remote device completes the device-code flow without a callback', async t => {
   const p = await setup(t, {
     prompt: { kind: 'device', url: 'https://device.example.invalid/login', userCode: 'DEMO-ONLY', expiresAt: later() },
     manage: c => c.operation === 'status' ? reply(c, 'succeeded') : undefined,
   });
   await p.start();
-  assert.equal(p.get('.provider-code code').textContent, 'DEMO-ONLY');
-  assert.equal(p.get('.provider-response'), null);
-  await p.tick();
-  assert.match(p.get('.provider-status').textContent, /Signed in/);
+  assert.equal(p.auth().prompt.userCode, 'DEMO-ONLY');
+  assert.equal(p.tabs[0], 'https://device.example.invalid/login');
+  await p.tick(1000);
+  assert.equal(p.auth().operation.phase, 'succeeded');
+  assert.equal(p.auth().prompt, undefined);
   assert.equal(p.sent('list').length, 2);
   assert.equal(p.sent('respond').length, 0);
-  assert.equal(p.get('.provider-code'), null);
-  assert.equal(p.timers.length, 0);
 });
 
-test('browser sign-in checks the existing request on return without requesting a callback', async t => {
+test('returning to the browser resumes the existing authorization without a new login', async t => {
   const p = await setup(t, {
     prompt: { kind: 'browser', url: 'https://sign-in.example.invalid/login', expiresAt: later() },
     manage: c => c.operation === 'status' ? reply(c, 'succeeded') : undefined,
   });
-  const doc = p.window.document;
-  const visibility = async state => {
-    Object.defineProperty(doc, 'visibilityState', { configurable: true, value: state });
-    doc.dispatchEvent(new p.window.Event('visibilitychange'));
-    await p.flush();
-  };
   await p.start();
-  assert.equal(p.get('.provider-login').hostname, 'sign-in.example.invalid');
-  assert.equal(p.get('.provider-response'), null);
-  await visibility('hidden');
+  assert.equal(new URL(p.tabs[0]).hostname, 'sign-in.example.invalid');
+  await p.visibility(false);
   assert.equal(p.sent('status').length, 0);
-  await visibility('visible');
-  assert.equal(p.sent('status').length, 1);
+  await p.visibility(true);
+  await p.tick(1000);
   assert.equal(p.sent('status')[0].operationId, p.sent('run')[0].operationId);
   assert.equal(p.sent('respond').length, 0);
-  assert.match(p.get('.provider-status').textContent, /Signed in/);
+  assert.equal(p.auth().operation.phase, 'succeeded');
+  assert.equal(p.tabs.length, 1);
 });
 
-test('a list refresh failure cannot erase the sign-in receipt or retrigger login', async t => {
+test('a list refresh failure cannot erase the authorization receipt or retrigger login', async t => {
   let lists = 0;
   const p = await setup(t, { reject: c => c.operation === 'list' && ++lists === 2 ? 'MANAGEMENT_FAILED' : undefined });
   await p.start();
-  p.type('.provider-response input', answer);
-  await p.click('.provider-submit');
-  assert.match(p.get('.provider-status').textContent, /Signed in/);
-  assert.match(p.get('.provider-panel .notice').textContent, /reload providers/);
-  assert.equal(p.get('.provider-cancel').hidden, true);
-  await p.click('.provider-panel header button:last-child');
-  assert.ok(p.get('.provider-start'));
+  await p.submit(answer);
+  assert.equal(p.auth().operation.phase, 'succeeded');
   assert.equal(p.sent('run').length, 1);
   assert.equal(p.sent('respond').length, 1);
+  assert.equal(p.auth().prompt, undefined);
+  await p.auth().load();
+  await p.flush();
+  assert.equal(p.auth().operation.phase, 'succeeded');
+  assert.equal(p.tabs.length, 1);
 });
 
-test('an explicitly rejected callback may be corrected without automatically resending it', async t => {
+test('an explicitly rejected callback may be corrected without being replayed', async t => {
   const p = await setup(t, {
     reject: c => c.operation === 'respond' && c.value !== answer ? 'MANAGEMENT_AUTH_CALLBACK_INVALID' : undefined,
   });
   await p.start();
-  p.type('.provider-response input', answer.replace('synthetic', 'rejected'));
-  await p.click('.provider-submit');
-  assert.match(p.get('.provider-panel .notice').textContent, /does not match/);
-  assert.equal(p.get('.provider-response input').value, '');
-  assert.equal(p.get('.provider-submit').disabled, true);
+  await p.submit(answer.replace('synthetic', 'rejected'));
+  assert.equal(p.auth().operation.phase, 'waiting');
+  assert.equal(p.auth().callback, '');
   assert.equal(p.sent('respond').length, 1);
-  p.type('.provider-response input', answer);
-  await p.click('.provider-submit');
+  await p.submit(answer);
   assert.equal(p.sent('run').length, 1);
   assert.equal(p.sent('respond').length, 2);
   assert.equal(p.sent('respond')[1].operationId, p.sent('run')[0].operationId);
-  assert.match(p.get('.provider-status').textContent, /Signed in/);
+  assert.equal(p.auth().operation.phase, 'succeeded');
 });
 
 test('a wrong target, ambiguous state, token or fragment cannot leave the browser', async t => {
@@ -243,57 +273,52 @@ test('a wrong target, ambiguous state, token or fragment cannot leave the browse
     answer.replace('expected', 'wrong'), answer + '&state=expected', answer + '#private',
     answer + '&access_token=private', answer + '&code=duplicate', answer + '&error=ambiguous', 'not-a-callback',
   ]) {
-    p.type('.provider-response input', invalid);
-    await p.click('.provider-submit');
-    assert.equal(p.get('.provider-response input').value, '');
-    assert.match(p.get('.provider-panel .notice').textContent, /does not match/);
+    await p.submit(invalid);
+    assert.equal(p.auth().callback, '');
+    assert.equal(p.auth().operation.phase, 'waiting');
   }
   assert.equal(p.sent('respond').length, 0);
-  p.type('.provider-response input', answer);
-  await p.click('.provider-submit');
+  await p.submit(answer);
   assert.equal(p.sent('respond').length, 1);
 });
 
-test('the official CLI code form checks the original state before forwarding the complete code', async t => {
+test('the official CLI code form checks state before forwarding the complete code', async t => {
   const p = await setup(t, { prompt: { ...prompt(), url: login('https://sign-in.example.invalid/finish') } });
   await p.start();
-  p.type('.provider-response input', 'synthetic#incorrect');
-  await p.click('.provider-submit');
+  await p.submit('synthetic#incorrect');
   assert.equal(p.sent('respond').length, 0);
-  p.type('.provider-response input', 'synthetic#expected');
-  await p.click('.provider-submit');
+  await p.submit('synthetic#expected');
   assert.equal(p.sent('respond')[0].value, 'synthetic#expected');
+  assert.equal(p.auth().operation.phase, 'succeeded');
 });
 
-test('an operation cannot follow a device switch while a callback is being checked', async t => {
-  const verification = Promise.withResolvers();
-  let delay = false;
-  const p = await setup(t, { open: () => delay ? verification.promise : scope });
+test('a device change while validating the callback cannot redirect the operation', async t => {
+  const pending = Promise.withResolvers();
+  const p = await setup(t, { manage: c => c.operation === 'status' ? pending.promise : undefined });
   await p.start();
-  delay = true;
-  p.type('.provider-response input', answer);
-  await p.click('.provider-submit');
-  await p.click('.switch');
-  await p.click('.device-row:nth-child(2)');
-  verification.resolve(scope);
+  p.fill(answer);
+  const writing = p.auth().operate('respond');
   await p.flush();
-  assert.equal(p.get('.identity').textContent, 'Remote B');
+  assert.equal(p.sent('status').length, 1);
+  p.session.leave();
+  pending.resolve(reply(p.sent('run')[0], 'waiting', prompt()));
+  await writing;
+  await p.flush();
+  assert.equal(p.auth().callback, '');
   assert.equal(p.sent('respond').length, 0);
-  assert.equal(p.get('.provider-login'), null);
-  assert.ok(p.calls.filter(c => c.channel === channel).every(c => c.deviceId === device.deviceId));
+  assert.equal(p.session.getSnapshot().phase, 'closed');
 });
 
-test('a renewed runtime or changed remote account invalidates a pending sign-in', async t => {
+test('a new desktop runtime or a changed remote account invalidates the pending sign-in', async t => {
   for (const change of [{ runtimeId: 'successor' }, { ownerGeneration: 92 }]) {
     let active = scope;
     const p = await setup(t, { open: () => active });
     await p.start();
     active = { ...scope, ...change };
-    p.type('.provider-response input', answer);
-    await p.click('.provider-submit');
+    await p.submit(answer);
     assert.equal(p.sent('respond').length, 0);
-    assert.equal(p.get('.provider-response'), null);
-    assert.match(p.get('.provider-panel .notice').textContent, /restarted or changed/);
+    assert.equal(p.auth().prompt, undefined);
+    assert.equal(p.auth().failure, 'authExpired');
   }
 });
 
@@ -307,32 +332,32 @@ test('an expired or replaced prompt and an operation ID mismatch cannot receive 
       return reply({ operationId: randomUUID() }, 'waiting', first);
     } });
     await p.start();
-    p.type('.provider-response input', answer);
-    await p.click('.provider-submit');
+    await p.submit(answer);
     assert.equal(p.sent('respond').length, 0);
-    if (mode === 'changed') assert.match(p.get('.provider-login').href, /state=new/);
-    else assert.equal(p.get('.provider-login'), null);
+    if (mode === 'changed') assert.match(p.auth().prompt.url, /state=new/);
+    else assert.equal(p.auth().prompt, undefined);
   }
 });
 
 test('unsupported computers and malformed or non-HTTPS prompts expose no sign-in link', async t => {
-  for (const reply of [{ ...scope, managementV1: false }, { ...scope, runtimeKind: 'host' }]) {
-    const p = await setup(t, { open: () => reply });
-    await p.click('.provider-button');
+  for (const unsupported of [{ ...scope, managementV1: false }, { ...scope, version: 2 }, { ...scope, runtimeKind: 'host' }]) {
+    const p = await setup(t, { open: () => unsupported });
+    await p.load();
     assert.equal(p.sent('list').length, 0);
-    assert.match(p.get('.provider-panel .notice').textContent, /does not support/);
+    assert.equal(p.auth().failure, 'readFailed');
+    assert.equal(p.tabs.length, 0);
   }
   for (const url of ['javascript:void(0)', 'http://example.invalid/', 'https://user@example.invalid/',
     login('http://example.invalid:8080/callback'), login() + '&state=other']) {
     const p = await setup(t, { prompt: { ...prompt(), url } });
     await p.start();
-    assert.equal(p.get('.provider-login'), null);
-    assert.equal(p.get('.provider-response input'), null);
-    assert.ok(p.get('.provider-panel .notice').textContent);
+    assert.equal(p.tabs.length, 0);
+    assert.equal(p.auth().prompt, undefined);
+    assert.equal(p.sent('respond').length, 0);
   }
 });
 
-test('after a lost response the browser checks the same operation instead of repeating the callback', async t => {
+test('a lost response is recovered by querying the same operation without repeating the callback', async t => {
   let accepted = false;
   const p = await setup(t, { manage(command) {
     if (command.operation === 'respond') {
@@ -342,54 +367,51 @@ test('after a lost response the browser checks the same operation instead of rep
     if (accepted && command.operation === 'status') return reply(command, 'succeeded');
   } });
   await p.start();
-  const input = p.get('.provider-response input');
-  p.type('.provider-response input', answer);
-  await p.click('.provider-submit');
-  assert.equal(p.get('.recovery').hidden, false);
-  assert.equal(input.value, '');
-  assert.equal(p.get('.provider-login'), null);
-  await p.click('.recovery button');
-  assert.equal(p.get('.recovery').hidden, true);
-  assert.equal(p.get('.provider-panel').hidden, false);
-  assert.match(p.get('.provider-status').textContent, /Signed in/);
+  await p.submit(answer);
+  assert.equal(p.session.getSnapshot().phase, 'reconnecting');
+  assert.equal(p.auth().callback, '');
+  assert.equal(p.auth().prompt, undefined);
+  p.session.retry();
+  await p.flush();
+  assert.equal(p.session.getSnapshot().phase, 'connected');
+  const delay = p.timers.find(timer => [1000, 2000].includes(timer.ms));
+  if (delay) await p.tick(delay.ms);
+  assert.equal(p.auth().operation.phase, 'succeeded');
   assert.equal(p.sent('run').length, 1);
   assert.equal(p.sent('respond').length, 1);
   assert.equal(p.sent('status').at(-1).operationId, p.sent('run')[0].operationId);
 });
 
-test('disconnect removes unsubmitted sensitive input, resumes only the live prompt, and never auto-submits', async t => {
+test('disconnect clears sensitive input, then resumes only the live prompt without auto-submitting', async t => {
   const p = await setup(t);
   await p.start();
-  const input = p.get('.provider-response input');
-  const link = p.get('.provider-login');
-  p.type('.provider-response input', answer);
+  p.fill(answer);
   p.update('device-link:peer-link-reset', { deviceId: device.deviceId });
   await p.flush();
-  assert.equal(input.value, '');
-  assert.equal(link.hasAttribute('href'), false);
-  assert.equal(p.get('.provider-login'), null);
-  await p.click('.recovery button');
-  assert.equal(p.get('.provider-response input').value, '');
-  assert.equal(p.get('.provider-login').href, login());
+  assert.equal(p.auth().callback, '');
+  assert.equal(p.auth().prompt, undefined);
+  p.session.retry();
+  await p.flush();
+  await p.tick(1000);
+  assert.equal(p.auth().prompt.url, login());
+  assert.equal(p.auth().callback, '');
   assert.equal(p.sent('run').length, 1);
   assert.equal(p.sent('respond').length, 0);
-  p.update('device-link:access-revoked', { deviceId: device.deviceId });
-  await p.flush();
-  assert.equal(p.get('.provider-panel'), null);
+  assert.equal(p.tabs.length, 1);
 });
 
-test('the browser only polls a visible sign-in and does not retain its callback while away', async t => {
+test('only a visible sign-in is polled and the browser retains no callback while away', async t => {
   const p = await setup(t);
   await p.start();
-  const input = p.get('.provider-response input');
-  p.type('.provider-response input', answer);
-  await p.click('.provider-button');
-  assert.equal(input.value, '');
-  await p.tick();
+  p.fill(answer);
+  await p.visibility(false);
+  assert.equal(p.auth().callback, '');
   assert.equal(p.sent('status').length, 0);
-  await p.click('.provider-button');
+  assert.equal(p.timers.some(timer => [1000, 1500].includes(timer.ms)), false);
+  await p.visibility(true);
+  await p.tick(1000);
   assert.equal(p.sent('status').length, 1);
   assert.equal(p.sent('run').length, 1);
-  assert.equal(p.get('.provider-response input').value, '');
+  assert.equal(p.auth().callback, '');
   assert.equal(p.sent('respond').length, 0);
 });

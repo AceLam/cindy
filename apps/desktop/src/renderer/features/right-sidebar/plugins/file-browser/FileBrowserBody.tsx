@@ -7,6 +7,7 @@ import { isHtmlFilePath, openHtmlFileByPreference } from '@/components/chat/mess
 import { resolveSessionFileOrigin } from '@/lib/sessionFileOrigin';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { webFileDownload } from '@/lib/remoteFileOpen';
 import { ArrowLeft, FolderTree, FolderX } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
@@ -698,6 +699,7 @@ function FileBrowserBodyWithWorkdir({
                   onRetry={handleRefresh}
                   onPreviewImage={handlePreviewImage}
                   onCopyFilePath={!isRemote ? handleCopyFilePath : undefined}
+                  onDownloadFile={webFileDownload(deviceId, remoteHostId, workdir)}
                   onRevealInFolder={!isRemote ? handleRevealInFolder : undefined}
                   onOpenInFileBrowser={ctx.sessionId ? handleOpenInFileBrowser : undefined}
                   onOpenInSidebarBrowser={ctx.sessionId ? handleOpenInSidebarBrowser : undefined}

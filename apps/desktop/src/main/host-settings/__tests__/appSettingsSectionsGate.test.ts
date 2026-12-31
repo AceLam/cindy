@@ -12,11 +12,25 @@ vi.mock('../additionalApplication.js', () => ({ applyAdditionalSettings: vi.fn()
 vi.mock('../additionalNative.js', () => ({ nativeSettingsOperations: {} }));
 vi.mock('../index.js', () => ({ readHostSettings: vi.fn(), getHostSettings: vi.fn(), updateHostSettings: vi.fn(), onHostSettingsChanged: vi.fn(), configureHostSettingsApplication: vi.fn(), HostSettingsError: Error }));
 import { registerHostSettingsIpc } from '../ipc.js';
+import { additionalNativeOperations } from '../additionalRuntime.js';
+import { nativeSettingsOperations } from '../additionalNative.js';
+import { configureHostSettingsApplication } from '../index.js';
+import { readModelSettings, validateModelSettingsChange, commitModelSettings } from '../additionalModels.js';
+import { applyAdditionalSettings } from '../additionalApplication.js';
 import { runtimeSettingsSections } from '../../app-settings/runtime.js';
 
 describe('ordinary desktop', () => {
   it('keeps the ordinary settings sections unchanged', () => {
-    registerHostSettingsIpc(() => {});
+    const databaseWarning = vi.fn();
+    registerHostSettingsIpc(databaseWarning);
     expect(runtimeSettingsSections()).toEqual([]);
+    expect(additionalNativeOperations()).toBe(nativeSettingsOperations);
+    expect(configureHostSettingsApplication).toHaveBeenCalledWith({
+      databaseWarning, additional: applyAdditionalSettings,
+      models: { read: readModelSettings, validate: validateModelSettingsChange, commit: commitModelSettings },
+    });
+    registerHostSettingsIpc(vi.fn());
+    expect(configureHostSettingsApplication).toHaveBeenCalledTimes(1);
+    expect(databaseWarning).not.toHaveBeenCalled();
   });
 });

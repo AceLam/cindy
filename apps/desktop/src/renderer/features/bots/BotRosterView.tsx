@@ -1,3 +1,4 @@
+import { webDevice } from '@/features/device-link/webDevice';
 import { isCindyApp, isMobilePlatform } from '@cindy/maker-shared/device-list';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
@@ -49,13 +50,15 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
   const { dataOwnerId } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const deepLinkImport = searchParams.get('import') === '1';
+  const bound = webDevice();
+  const deepLinkImport = !bound && searchParams.get('import') === '1';
   const deepLinkSourceId = searchParams.get('source') ?? undefined;
   const bots = useBotProfiles();
   const remoteBots = useRemoteBotsSnapshot();
   const devices = useDeviceLinkDeviceList();
   const revoked = useSyncExternalStore(revokedDevicesStore.subscribe, revokedDevicesStore.getSnapshot);
-  const [target, setTarget] = useState<{ id: string; name: string } | null>(null);
+  const [target, setTarget] = useState<{ id: string; name: string } | null>(() =>
+    bound ? { id: bound.deviceId, name: bound.name } : null);
   const allPeers = devices?.filter(device => !device.isSelf && isCindyApp(device.app) && !isMobilePlatform(device.platform)) ?? [];
   const peers = allPeers.filter(device => device.online && device.remoteControlEnabled && device.controlEnabled && !revoked.has(device.deviceId));
   const peer = allPeers.find(device => device.deviceId === target?.id);
@@ -196,16 +199,16 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
           <div className="mt-5 flex items-center justify-between gap-4 text-13">
             <span>{t('bots.cloud.homeLabel')}</span>
             <Select label={t('bots.cloud.homeLabel')} size="compact" width="xs"
-              value={target ? `device:${target.id}` : 'local'} disabled={creating || !!pending}
+              value={target ? `device:${target.id}` : 'local'} disabled={!!bound || creating || !!pending}
               options={[
-                { value: 'local', label: t('bots.cloud.thisComputer') },
+                ...(bound ? [] : [{ value: 'local', label: t('bots.cloud.thisComputer') }]),
                 ...(target && !peers.some(device => device.deviceId === target.id) ? [{ value: `device:${target.id}`, label: target.name }] : []),
                 ...peers.map(device => ({ value: `device:${device.deviceId}`, label: device.name })),
               ]}
               onValueChange={value => {
                 const next = peers.find(device => `device:${device.deviceId}` === value);
                 if (next) setTarget({ id: next.deviceId, name: next.name });
-                else if (value === 'local') setTarget(null);
+                else if (!bound && value === 'local') setTarget(null);
                 setError(null);
               }}
             />

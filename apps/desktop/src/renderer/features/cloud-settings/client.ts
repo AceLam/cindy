@@ -29,6 +29,7 @@ import type { ManagementCommand, ManagementResult } from '../../../shared/settin
 import { extractIpcError } from '@/utils/ipcError';
 
 export interface CloudSettingsClient {
+  webPreferences?: import('./webPreferences').WebPreferences;
   instance?(): Promise<CloudInstanceView>;
   upgrade?(): Promise<CloudUpgradeOperation>;
   upgradeSettled?(): void;

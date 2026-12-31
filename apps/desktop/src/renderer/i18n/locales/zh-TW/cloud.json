@@ -36,6 +36,13 @@
     }
   },
   "cloudSettings": {
+    "desktop": {
+      "lifecycleAnnouncement": "連線狀態通知",
+      "concurrency": "並行上限",
+      "hiddenPlugins": "在側邊欄隱藏的插件",
+      "replacePersona": "僅填寫要替換的新內容。裝置不會傳回原文。",
+      "unavailable": "這台裝置暫不支援此設定"
+    },
     "imConnectionDetailsUnavailable": "{{name}} 未提供完整的帳號詳細資訊，這裡僅顯示已傳回的資訊。",
     "moreSettings": "更多設定",
     "moreSettingsFallback": "其他設定請在「{{name}}」上修改。",

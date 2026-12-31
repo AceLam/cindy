@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useSyncExternalStore, type ReactNode } from 'react';
+import { webDevice } from '@/features/device-link/webDevice';
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { usePluginDeviceDirectory, type CatalogDeviceControl } from './PluginDevicePicker';
@@ -28,7 +29,7 @@ export function useCatalogDevice() {
     selection = { owner: getDataOwnerGeneration(), device: next };
     listeners.forEach((listener) => listener());
   }, []);
-  return { device, selectDevice, isAuthenticated, generation: owner.generation };
+  return { device: webDevice() ?? device, selectDevice, isAuthenticated, generation: owner.generation };
 }
 
 type CatalogContent = (
@@ -40,6 +41,8 @@ type CatalogContent = (
 
 export function CatalogDeviceScope({ children, selectLocal = false }: { children: CatalogContent; selectLocal?: boolean }) {
   const scope = useCatalogDevice();
+  const bound = webDevice();
+  if (bound) selectLocal = false;
   const { device, selectDevice } = scope;
   useLayoutEffect(() => {
     if (selectLocal && device) selectDevice(null);
@@ -59,7 +62,7 @@ function ConnectedCatalogScope({
   children: CatalogContent;
 }) {
   const directory = usePluginDeviceDirectory(scope.device);
-  return children(scope.device, directory.online, scope.generation, {
+  return children(scope.device, directory.online, scope.generation, webDevice() ? undefined : {
     selected: scope.device,
     onSelect: scope.selectDevice,
     directory,

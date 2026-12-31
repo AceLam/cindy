@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { isAuthorized } from './api-token.mjs';
-import { hostPackagedReleaseIdentity } from './runtime-layout.mjs';
+import { hasWebDeviceRenderer, hostPackagedReleaseIdentity } from './runtime-layout.mjs';
 import { clientErrorMessage } from './client-error.mjs';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { isHostPreferencePush } from '../../desktop/src/main/hostPluginPushDelivery.js';
@@ -130,8 +130,6 @@ const HOST_WEB_APP_CSP = [
   "form-action 'self'",
 ].join('; ');
 
-const DEVICE_PAGE = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="light dark"><title>Cindy</title><script src="/boot.js"></script><script defer src="/shim.js"></script></head><body><main id="cindy-device-page"></main></body></html>';
-
 function serializeBootScript(deps, remoteBrowser) {
   const values = typeof deps.bootValues === 'function' ? deps.bootValues() : (deps.bootValues ?? {});
   const { auth, appVersion, platform, locale, osRelease } = values;
@@ -155,8 +153,13 @@ function serveWebApp(request, response, deps, urlPath) {
   }
   let body = fs.readFileSync(file);
   if (relative === '/index.html') {
-    const html = body.toString('utf8')
-      .replace(/<head([^>]*)>/, '<head$1><script src="/boot.js"></script><script src="/shim.js"></script>');
+    const page = body.toString('utf8');
+    if (deps.remoteBrowser && !hasWebDeviceRenderer(page)) {
+      response.writeHead(503, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      response.end(request.method === 'HEAD' ? undefined : 'Cindy Web 资源已过期。请更新 Host 网页资源。源码版请在仓库根目录运行 pnpm --filter desktop exec vite build --config vite.renderer.config.ts');
+      return;
+    }
+    const html = page.replace(/<head([^>]*)>/, '<head$1><script src="/boot.js"></script><script src="/shim.js"></script>');
     body = Buffer.from(html, 'utf8');
   }
   response.writeHead(200, {
@@ -871,15 +874,6 @@ export function createHostServer(input) {
         && (url.pathname === '/' || url.pathname === '/shim.js' || url.pathname.startsWith('/assets/'))) {
         const webRoot = readWebRoot();
         if (webRoot) {
-          if (remoteBrowser && url.pathname === '/' && deps.webDeviceLink.signedIn()
-              && !['deviceTerminal', 'remoteDesktopViewer'].some(key => url.searchParams.get(key) === '1' && url.searchParams.has('deviceTab'))) {
-            response.writeHead(200, {
-              'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
-              'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-            });
-            response.end(request.method === 'HEAD' ? undefined : DEVICE_PAGE);
-            return;
-          }
           if (url.pathname === '/shim.js') {
             if (!deps.shimPath || !fs.existsSync(deps.shimPath)) {
               send(response, 404, { error: 'shim_missing' });
@@ -893,7 +887,7 @@ export function createHostServer(input) {
             response.end(request.method === 'HEAD' ? undefined : shim);
             return;
           }
-          serveWebApp(request, response, { ...deps, webDir: webRoot }, url.pathname);
+          serveWebApp(request, response, { ...deps, remoteBrowser, webDir: webRoot }, url.pathname);
           return;
         }
       }

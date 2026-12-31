@@ -1,5 +1,6 @@
 import { Navigate, Outlet, useLocation, type Location } from 'react-router-dom';
 
+import { webDevice, webDeviceRoute } from '@/features/device-link/webDevice';
 import { useAuth } from '@/contexts/AuthContext';
 
 function settingsReturnState({ pathname, state }: Location): { returnTo: string } | undefined {
@@ -17,6 +18,12 @@ export function ProtectedRoute() {
 
   if (isInitializing) return null;
   if (!canEnterApp) return <Navigate to="/login" state={settingsReturnState(location)} replace />;
+
+  const target = webDevice();
+  if (target && !location.pathname.startsWith('/cc-agent/') && !location.pathname.startsWith('/bots/')) {
+    const destination = webDeviceRoute(location.pathname, location.search, target.deviceId);
+    if (destination) return <Navigate to={destination} state={location.state} replace />;
+  }
 
   return <Outlet key={dataOwnerId ?? 'signed-out'} />;
 }

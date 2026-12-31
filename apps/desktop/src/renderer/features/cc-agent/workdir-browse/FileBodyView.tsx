@@ -43,6 +43,7 @@ import { resolveLocalPath, toLocalFileUrl } from '@/lib/localPathResolver';
 import type { RemoteMediaOrigin } from '../../../../shared/remoteMediaUrl';
 import { detectRenderable } from '@/lib/textPreview';
 import { toast } from '@/lib/toast';
+import { saveWebFile } from '@/features/device-link/webFileSave';
 import { cn } from '@/lib/utils';
 
 import type { FileContent } from './hooks/useFileContent';
@@ -587,13 +588,14 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     setSaveError(null);
     const run = (async () => {
       try {
-        const res = await fileBrowserApiFor(deviceId).writeFile({
-          workdir,
-          remoteHostId,
-          relPath,
-          content: next,
-          expectedResolvedPath,
-        });
+        const api = fileBrowserApiFor(deviceId);
+        const request = { workdir, remoteHostId, relPath, content: next, expectedResolvedPath };
+        const res = window.__cindyWebDevice
+          ? await saveWebFile(
+              api, deviceId, request, original, isCurrent,
+              t('ccAgent.workdirBrowse.fileBody.externalChangeBlocked'),
+            )
+          : await api.writeFile(request);
         if (!res.ok) {
           const isTargetChangedError = res.message.includes('FILE_TARGET_CHANGED');
           const message = isTargetChangedError
@@ -1561,7 +1563,8 @@ function VideoFilePreview({ workdir, stat, filePath, visible, cached = false }: 
           controls
           className="min-h-0 min-w-0 max-h-full max-w-full rounded-lg bg-black"
           preload="metadata"
-          src={toLocalFileUrl(filePath, `${stat.mtimeMs}-${stat.size}`)}
+          src={window.__cindyWebDevice && cached && filePath.startsWith('blob:')
+            ? filePath : toLocalFileUrl(filePath, `${stat.mtimeMs}-${stat.size}`)}
           onPlay={event => { if (!visible) event.currentTarget.pause(); }}
           onError={() => setVideoFailed(true)}
         />
@@ -1628,7 +1631,9 @@ function CachedFileBody({
   }, [cachePath, isImg, isPdf, isVideo, isXlsx]);
 
   if (isImg) {
-    return <ImagePreview workdir={cacheDir} relPath={cacheBase} size={stat.size} mtimeMs={stat.mtimeMs} />;
+    const web = !!window.__cindyWebDevice && cachePath.startsWith('blob:');
+    return <ImagePreview workdir={cacheDir} relPath={web ? stat.relPath : cacheBase}
+      src={web ? cachePath : undefined} remote={web} size={stat.size} mtimeMs={stat.mtimeMs} />;
   }
   if (isPdf) {
     return (

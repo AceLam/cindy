@@ -35,6 +35,7 @@ export function useCloudAuthorization(
 ) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
+  const [visible, setVisible] = useState(() => !client.webPreferences || !document.hidden);
   const [items, setItems] = useState<ManagementItem[]>([]);
   const [selected, setSelected] = useState<string>();
   const [loading, setLoading] = useState(false);
@@ -106,7 +107,9 @@ export function useCloudAuthorization(
         const visible =
           section === 'bots' || all
             ? values
-            : values.filter((item) => supportedActions(item).length);
+            : values.filter((item) => supportedActions(item).length && (!client.webPreferences
+              || /^(add|provider):/.test(item.id) && supportedActions(item).some(action =>
+                action.intent === 'disconnect' || !action.confirmation)));
         if (new Set(visible.map((item) => item.id)).size !== visible.length)
           throw new Error('INVALID_PAGE');
         setItems(visible);
@@ -195,7 +198,26 @@ export function useCloudAuthorization(
   }, [online]);
   useEffect(() => {
     setCallback('');
-  }, [selected, operation?.operationId, operation?.phase]);
+  }, [selected, operation?.operationId, operation?.phase, operation?.prompt?.url, operation?.prompt?.expiresAt]);
+  useEffect(() => {
+    if (client.webPreferences && !active) setCallback('');
+  }, [active, client]);
+  useEffect(() => {
+    if (!client.webPreferences) return;
+    const visibility = () => {
+      setVisible(!document.hidden);
+      if (document.hidden) setCallback('');
+    };
+    const session = window.__cindyWebDevice;
+    const stop = session?.subscribe(() => {
+      if (session.getSnapshot().phase !== 'connected') setCallback('');
+    });
+    document.addEventListener('visibilitychange', visibility);
+    return () => {
+      document.removeEventListener('visibilitychange', visibility);
+      stop?.();
+    };
+  }, [client]);
   const run = async (
     item: ManagementItem,
     action: Action,
@@ -209,6 +231,8 @@ export function useCloudAuthorization(
       unknown.state ||
       !client.manage
     )
+      return options.settled?.('cancelled');
+    if (client.webPreferences && section === 'providers' && action.intent === 'authorize' && action.confirmation)
       return options.settled?.('cancelled');
     if (action.expiresAt <= Date.now()) {
       if (section === 'providers' && !options.settled)
@@ -274,9 +298,18 @@ export function useCloudAuthorization(
         setOperation(undefined);
       }
       if (current() && !activeOperation(result as Operation)) await load();
-    } catch {
+    } catch (error) {
       if (!current()) return;
-      if (kind === 'cancel') settle({ operationId: id, itemId: operationItem });
+      if (client.webPreferences && kind === 'respond') {
+        if (error instanceof Error && error.message === 'CLOUD_SETTINGS_CALLBACK_INVALID') {
+          toast.error(t('cloudSettings.authResponseFailed'));
+        } else if (error instanceof Error && ['CLOUD_SETTINGS_SCOPE_CHANGED', 'CLOUD_SETTINGS_INVALID_RESPONSE'].includes(error.message)) {
+          accept({ kind: 'operation', operationId: id, phase: 'expired' }, id);
+          setFailure('authExpired');
+        } else {
+          settle({ operationId: id, itemId: operationItem, until: operation.prompt?.expiresAt });
+        }
+      } else if (kind === 'cancel') settle({ operationId: id, itemId: operationItem });
       else if (section === 'providers') report('failed', id, operationItem);
       else setFailure('authResponseFailed');
     } finally {
@@ -285,7 +318,7 @@ export function useCloudAuthorization(
     }
   };
   useEffect(() => {
-    if (!online || !activeOperation(operation) || !client.manage) return;
+    if (!online || !visible || (client.webPreferences && !active) || !activeOperation(operation) || !client.manage) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
@@ -324,7 +357,7 @@ export function useCloudAuthorization(
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [client, online, operation?.operationId, operation?.phase]);
+  }, [client, online, visible, active, operation?.operationId, operation?.phase]);
   const prompt =
     online &&
     activeOperation(operation) &&
@@ -340,14 +373,14 @@ export function useCloudAuthorization(
     if (!result.success) throw new Error('OPEN_FAILED');
   };
   useEffect(() => {
-    if (!active || !prompt || !operation || trial || !current()) return;
+    if (!active || !visible || !prompt || !operation || trial || !current()) return;
     const key = `${operation.operationId}:${prompt.url}`;
     if (opened.current.has(key)) return;
     opened.current.add(key);
     void open(prompt.url).catch(() => {
       if (current()) setFailure('authOpenFailed');
     });
-  }, [active, prompt?.url, operation?.operationId, online]);
+  }, [active, visible, prompt?.url, operation?.operationId, online]);
   const readRetry = useBlockRetry({
     failed: failure === 'readFailed' && active && online,
     failures: readFailures,

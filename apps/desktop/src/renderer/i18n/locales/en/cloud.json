@@ -36,6 +36,13 @@
     }
   },
   "cloudSettings": {
+    "desktop": {
+      "lifecycleAnnouncement": "Connection notifications",
+      "concurrency": "Concurrency limit",
+      "hiddenPlugins": "Plugins hidden from the sidebar",
+      "replacePersona": "Enter replacement text only. The device keeps the original private.",
+      "unavailable": "This device does not support this setting."
+    },
     "imConnectionDetailsUnavailable": "{{name}} didn’t return full account details. Only the returned information is shown.",
     "moreSettings": "More settings",
     "moreSettingsFallback": "Change other settings on “{{name}}”.",

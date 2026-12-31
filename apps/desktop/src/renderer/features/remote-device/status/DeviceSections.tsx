@@ -1,3 +1,4 @@
+import { formatBytes } from '@/components/chat/formatBytes';
 import { Activity, Copy, Eye, Monitor } from 'lucide-react';
 import { useId, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -64,9 +65,10 @@ export function NowSection({ device }: { device: StatusDevice }) {
   if (!isWithinReach(device)) return null;
   const { here, sessions, tasks } = device;
   const busyOnly = tasks === 0 && device.busy && !here;
-  if (!here && sessions.length === 0 && tasks === 0 && !busyOnly) return null;
-  const disconnect = t('settings.devices.control.disconnectOne');
   const activity = control.activityById[device.id];
+  const machine = activity?.machine;
+  if (!here && sessions.length === 0 && tasks === 0 && !busyOnly && !machine) return null;
+  const disconnect = t('settings.devices.control.disconnectOne');
   const endable = sessions.some((session) => session.endable);
   return (
     <Section
@@ -80,6 +82,15 @@ export function NowSection({ device }: { device: StatusDevice }) {
         ) : null
       }
     >
+      {machine && <>
+        {machine.cpu.busyPercent !== null && <Line label={t('rightSidebar.resourceUsage.columns.cpu')}
+          end={Math.round(machine.cpu.busyPercent) + '%'} />}
+        <Line label={t('rightSidebar.resourceUsage.columns.memory')}
+          end={machine.memory.availableBytes === null ? formatBytes(machine.memory.totalBytes)
+            : formatBytes(machine.memory.totalBytes - machine.memory.availableBytes) + ' / ' + formatBytes(machine.memory.totalBytes)} />
+        {machine.disk && <Line label={t('settings.tabs.storage')}
+          end={formatBytes(machine.disk.totalBytes - machine.disk.freeBytes) + ' / ' + formatBytes(machine.disk.totalBytes)} />}
+      </>}
       {here ? (
         <Line
           icon={HERE_ICON[here]}

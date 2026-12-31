@@ -36,6 +36,13 @@
     }
   },
   "cloudSettings": {
+    "desktop": {
+      "lifecycleAnnouncement": "Notifikasi koneksi",
+      "concurrency": "Batas proses bersamaan",
+      "hiddenPlugins": "Plugin tersembunyi di bilah sisi",
+      "replacePersona": "Masukkan teks pengganti saja. Teks asli tetap tersimpan di perangkat.",
+      "unavailable": "Perangkat ini tidak mendukung pengaturan ini."
+    },
     "imConnectionDetailsUnavailable": "{{name}} tidak mengembalikan detail akun lengkap. Hanya informasi yang dikembalikan yang ditampilkan.",
     "moreSettings": "Pengaturan lainnya",
     "moreSettingsFallback": "Ubah pengaturan lain di “{{name}}”.",

@@ -36,6 +36,13 @@
     }
   },
   "cloudSettings": {
+    "desktop": {
+      "lifecycleAnnouncement": "接続状態の通知",
+      "concurrency": "同時実行数の上限",
+      "hiddenPlugins": "サイドバーで非表示のプラグイン",
+      "replacePersona": "置き換えるテキストのみ入力してください。元の内容は端末から送信されません。",
+      "unavailable": "この端末はこの設定に対応していません。"
+    },
     "imConnectionDetailsUnavailable": "{{name}} からアカウントの詳細情報が一部しか返されませんでした。返された情報のみ表示しています。",
     "moreSettings": "その他の設定",
     "moreSettingsFallback": "その他の設定は「{{name}}」で変更してください。",

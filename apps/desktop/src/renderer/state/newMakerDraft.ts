@@ -4,6 +4,7 @@ import {
 } from '@/features/cc-agent/remoteDraftEngineFollow';
 import { readNewTaskTeamDraft, type NewTaskTeamDraft } from '@/features/cc-agent/newTaskTeamDraft';
 
+import { webDevice } from '@/features/device-link/webDevice';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import {
   isExpandedModelGroupId,
@@ -635,9 +636,23 @@ function withStoredTeam(draft: NewMakerDraft): NewMakerDraft {
   return collab ? { ...draft, collab } : draft;
 }
 
+function targetWebDevice(draft: NewMakerDraft): NewMakerDraft {
+  const target = webDevice();
+  if (!target || (draft.deviceLinkDeviceId === target.deviceId && !draft.agentDeviceId && !draft.remoteHostId)) return draft;
+  return {
+    ...draft,
+    deviceLinkDeviceId: target.deviceId,
+    deviceLinkDeviceName: target.name,
+    remoteHostId: null,
+    agentDeviceId: null,
+    agentDeviceName: null,
+    workingDir: draft.deviceLinkDeviceId === target.deviceId ? draft.workingDir : null,
+  };
+}
+
 function loadFromStorage(): NewMakerDraft {
   const stored = readStoredDraftRecord();
-  return withStoredTeam(stored ? sanitize(stored) : makeDefault());
+  return targetWebDevice(withStoredTeam(stored ? sanitize(stored) : makeDefault()));
 }
 
 function writeLegacyDraft(record: StoredDraftRecord | NewMakerDraft) {
@@ -944,6 +959,7 @@ let currentDraft: NewMakerDraft = loadFromStorage();
 const listeners = new Set<() => void>();
 
 function emit() {
+  currentDraft = targetWebDevice(currentDraft);
   for (const l of listeners) l();
 }
 
@@ -1211,6 +1227,12 @@ export function isOmittedHostAcpCollabIncompatibleWithLead(
 
 export function patchDraft(patch: Partial<NewMakerDraft>): void {
   rebaseStoredDefaultTuplePreference();
+  const target = webDevice();
+  if (target) {
+    if (patch.remoteHostId || (patch.deviceLinkDeviceId && patch.deviceLinkDeviceId !== target.deviceId)) return;
+    patch = { ...patch, deviceLinkDeviceId: target.deviceId, deviceLinkDeviceName: target.name,
+      remoteHostId: null, agentDeviceId: null, agentDeviceName: null };
+  }
   const normalizedPatch: Partial<NewMakerDraft> = { ...patch };
   delete normalizedPatch.newChatDefaultPermissionMode;
   delete normalizedPatch.worktreeEnabled;

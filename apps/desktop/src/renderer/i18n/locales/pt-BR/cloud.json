@@ -36,6 +36,13 @@
     }
   },
   "cloudSettings": {
+    "desktop": {
+      "lifecycleAnnouncement": "Notificações de conexão",
+      "concurrency": "Limite de simultaneidade",
+      "hiddenPlugins": "Plugins ocultos na barra lateral",
+      "replacePersona": "Digite apenas o texto de substituição. O original fica no dispositivo.",
+      "unavailable": "Este dispositivo não oferece suporte a esta configuração."
+    },
     "imConnectionDetailsUnavailable": "{{name}} não retornou todos os detalhes da conta. Somente as informações recebidas são exibidas.",
     "moreSettings": "Mais configurações",
     "moreSettingsFallback": "Altere outras configurações em “{{name}}”.",

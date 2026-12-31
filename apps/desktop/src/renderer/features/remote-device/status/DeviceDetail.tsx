@@ -1,3 +1,4 @@
+import { webDevice } from '@/features/device-link/webDevice';
 import { ExternalLink, Monitor, Power, Settings, SquareTerminal } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -140,6 +141,7 @@ export function DeviceDetail({ entry }: { entry: StatusEntry }) {
   const [renaming, setRenaming] = useState(false);
   const { device, state } = entry;
   const { source } = device;
+  const bound = webDevice();
   const legacy = device.managedCloud && !device.cloud;
   const card = legacy && !source ? slot?.standaloneCards?.find(({ deviceId }) => deviceId === device.id) : null;
   return (
@@ -154,7 +156,7 @@ export function DeviceDetail({ entry }: { entry: StatusEntry }) {
           </>
         }
         edit={
-          source
+          source && !bound
             ? {
               editing: renaming,
               initial: slot?.baseName?.(source) ?? source.name,
@@ -169,20 +171,20 @@ export function DeviceDetail({ entry }: { entry: StatusEntry }) {
         status={state.status}
         pip={state.pip}
         moving={state.moving}
-        menu={
+        menu={!bound && (
           <span className="flex shrink-0 items-center gap-1">
             {legacy ? (card ? card.headerActions : source ? slot?.headerActions?.(source) : null) : null}
             <DeviceMoreMenu device={device} onRename={() => setRenaming(true)} />
           </span>
-        }
+        )}
       />
       <DeviceCallout device={device} />
       <DeviceActions entry={entry} />
       <NowSection device={device} />
       <CostSection device={device} />
       <LegacyCloudControls device={device} />
-      <AccessSection device={device} />
-      <LinkSection device={device} />
+      {!bound && <AccessSection device={device} />}
+      {!bound && <LinkSection device={device} />}
       <AboutSection device={device} />
     </>
   );

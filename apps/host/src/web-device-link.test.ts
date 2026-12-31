@@ -127,6 +127,33 @@ test('a paired browser reads the live state, directory, handshake and device cha
   assert.equal(context.observers.size, 0);
 });
 
+test('the five same-account settings handlers accept only their original typed requests on the selected link', async () => {
+  const { context, tab } = fixture();
+  const page = tab();
+  const commands: [string, Record<string, unknown>][] = [
+    ['cloud:provider-settings:v1', { op: 'list' }],
+    ['cloud:provider-settings:v1', { op: 'visibility-set', ownerGeneration: 1, revision: 'a',
+      providerId: 'sample', enabled: true, targets: [{ agent: 'pi', modelId: 'example' }] }],
+    ['cloud:model-groups:v1', { op: 'save', ownerGeneration: 1, revision: 'a', update: { routes: [] } }],
+    ['cloud:personalization:v1', { op: 'save', ownerGeneration: 1, revision: 'b', userPrompt: 'Sample' }],
+    ['cloud:im-settings:v1', { call: 'telegramBot:get-status', args: [] }],
+    ['cloud:storage-usage:v1', { op: 'read' }],
+  ];
+  assert.equal((await page.invoke(commands[0]![0], [commands[0]![1]])).status, 403);
+  assert.equal((await page.request(op.OPEN_LINK)).status, 200);
+  for (const [channel, command] of commands) {
+    assert.equal((await page.invoke(channel, [command])).status, 200, channel);
+    assert.deepEqual(context.calls.at(-1), { channel, args: [command], background: false });
+    assert.equal((await page.invoke(channel, [command, {}])).status, 400);
+    assert.equal((await page.invoke(channel, [{ ...command, extra: 'unexpected' }])).status, 400);
+    assert.equal((await page.request(op.INVOKE, { deviceId: 'other', channel, args: [command] })).status, 403);
+  }
+  assert.equal((await page.invoke('cloud:im-settings:v1', [{ call: 'auth:logout', args: [] }])).status, 400);
+  assert.equal((await page.invoke('cloud:storage-usage:v1', [{ op: 'delete' }])).status, 400);
+  assert.equal((await page.invoke('cloud:other:v1', [{ op: 'read' }])).status, 403);
+  assert.equal(context.calls.length, commands.length);
+});
+
 test('web startup requires a live paired stream and rechecks its owner before opening a connection', async () => {
   const { context, tab } = fixture();
   const page = tab();
@@ -320,7 +347,7 @@ async function host(
   const webAuth = createWebAuth();
   const events = createEventHub();
   const webDir = fs.mkdtempSync(path.join(os.tmpdir(), 'web-device-login-'));
-  fs.writeFileSync(path.join(webDir, 'index.html'), '<html><head></head><body>Original renderer</body></html>');
+  fs.writeFileSync(path.join(webDir, 'index.html'), '<html><head><meta name="cindy-web-device" content="react-v1" /></head><body>Original renderer</body></html>');
   t.after(() => fs.rmSync(webDir, { recursive: true, force: true }));
   const server = createHostServer({
     token: 'test-token', webAuth, events, readSessionOwnerStamp: () => context.owner,
@@ -340,7 +367,7 @@ async function host(
   const origin = 'http://127.0.0.1:' + address.port;
   const cookie = 'cindy_host_web=' + webAuth.exchange(webAuth.pair());
   const headers = { origin, cookie, 'content-type': 'application/json' };
-  return { context, webAuth, events, origin, headers, cookie };
+  return { context, webAuth, events, origin, headers, cookie, webDir };
 }
 
 test('the opt-in page keeps sign-in intact and excludes local Host data after authentication', async t => {
@@ -349,7 +376,10 @@ test('the opt-in page keeps sign-in intact and excludes local Host data after au
     const get = (path: string) => fetch(origin + path, { headers: { ...headers, 'sec-fetch-site': 'same-origin' } });
     const entry = async () => (await get('/')).text();
     const boot = async () => (await get('/boot.js')).text();
-    assert.match(await entry(), remote ? /id="cindy-device-page"/ : /Original renderer/);
+    const html = await entry();
+    assert.match(html, /Original renderer/);
+    assert.match(html, /src="\/boot.js".*src="\/shim.js"/);
+    assert.doesNotMatch(html, /cindy-device-page/);
     assert.equal((await boot()).includes('local-only-sidebar'), !remote);
     assert.equal((await boot()).includes('webDeviceLink'), remote);
     if (remote) {
@@ -367,6 +397,16 @@ test('the opt-in page keeps sign-in intact and excludes local Host data after au
       assert.equal((await fetch(origin + '/api/web-device-link', { method: 'POST', headers, body: '{}' })).status, 404);
     }
   }
+});
+
+test('a stale renderer cannot open the local workspace in a device browser', async t => {
+  const { origin, headers, webDir } = await host(t);
+  fs.writeFileSync(path.join(webDir, 'index.html'), '<html><head></head><body>old workspace</body></html>');
+  const entry = await fetch(origin + '/', { headers });
+  assert.equal(entry.status, 503);
+  assert.match(await entry.text(), /vite build/);
+  const native = await fetch(origin + '/', { headers: { authorization: 'Bearer test-token' } });
+  assert.match(await native.text(), /old workspace/);
 });
 
 test('neither live nor replayed local task events reach the remote browser', { timeout: 5000 }, async t => {
@@ -411,35 +451,41 @@ test('only a paired, same-origin browser with a live stream can dispatch from HT
 
 test('the shipped browser bridge opens a live connection, reads, writes and receives private events', { timeout: 20_000 }, async t => {
   const { context, events, origin, headers, cookie } = await host(t);
-  const listeners = new Map<string, (event: { persisted: boolean }) => void>();
+  const listeners = new EventTarget();
   const window = {
     crypto: { randomUUID },
-    addEventListener(name: string, cb: (e: { persisted: boolean }) => void) { listeners.set(name, cb); },
-  } as unknown as Window & { __hostEvents?: unknown[]; __cindyErrors?: unknown[] };
+    addEventListener: listeners.addEventListener.bind(listeners),
+  } as unknown as Window & { __hostEvents?: unknown[]; __cindyErrors?: unknown[];
+    __cindyWebDevice: { refresh(): Promise<void>; select(id: string): Promise<void> };
+  };
   const boot = await (await fetch(origin + '/boot.js', { headers: { cookie, 'sec-fetch-site': 'same-origin' } })).text();
   const script = await buildWebShim(fileURLToPath(new URL('../../web/shim.js', import.meta.url)));
   const page = vm.createContext({
     window, navigator: { language: 'en', platform: 'test', clipboard: { writeText() {} } },
-    document: { createElement: () => ({ dataset: {} }), head: { appendChild() {} } },
-    location: { href: origin + '/' }, console, TextDecoder, TextEncoder, AbortController, URL, URLSearchParams, setTimeout, clearTimeout,
+    document: { addEventListener() {}, body: {}, createElement: () => ({ dataset: {} }), head: { appendChild() {} } },
+    location: { href: origin + '/', replace() {} }, console, TextDecoder, TextEncoder, AbortController, URL, URLSearchParams, setTimeout, clearTimeout,
     fetch: async (path: string, options: RequestInit) => {
       if (path === '/api/auth/state') return Response.json({ authenticated: true, user: { id: initial.dataOwnerId }, ...initial });
       if (!path.startsWith('/events') && path !== '/api/web-device-link') return Response.json([]);
       return fetch(origin + path, { ...options, headers });
     },
   });
-  t.after(() => listeners.get('pagehide')?.({ persisted: false }));
+  t.after(() => { listeners.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: false })); });
   vm.runInContext(boot + '\n' + script, page);
   const api = window.electronAPI.deviceLink;
   await new Promise<void>(resolve => {
     const off = api.onStatusChanged(value => { if (value.status === 'online') { off(); resolve(); } });
   });
   assert.equal((await api.getState()).linkStatus, 'online');
+  assert.equal((await api.listDevices()).devices.length, 0);
+  await window.__cindyWebDevice.refresh();
+  await window.__cindyWebDevice.select(deviceId);
   assert.equal((await api.listDevices()).devices[0].name, device.name);
   await api.openLink(deviceId);
   await api.subscribe(deviceId, ['session:s1']);
   context.respond = async ({ channel }) => ({ ok: true, result: channel === 'local-db:messages:list'
-    ? [{ sessionId: 's1', content: 'hello' }] : { accepted: true } });
+    ? [{ sessionId: 's1', content: 'hello' }]
+    : channel === 'local-db:sessions:get' ? { id: 's1', status: 'active' } : { accepted: true } });
   const result = await api.invoke(deviceId, 'local-db:messages:list', ['s1', { limit: 50 }]);
   assert.deepEqual(JSON.parse(JSON.stringify(result)), [{ sessionId: 's1', content: 'hello' }]);
   await api.invoke(deviceId, 'maker:input:enqueue', ['s1', { text: 'question', clientId: 'a1' }]);

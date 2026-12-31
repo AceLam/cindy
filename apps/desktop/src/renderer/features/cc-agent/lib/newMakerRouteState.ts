@@ -1,5 +1,6 @@
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getLastCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
+import { webDevice } from '@/features/device-link/webDevice';
 import type { DialogueDeviceTarget } from './dialogueCreateTarget';
 
 export interface NewMakerDialogueTargetRequest {
@@ -79,6 +80,8 @@ export function isSameNewMakerDevice(
 export function makeDialogueNewMakerRouteState(
   target: DialogueDeviceTarget | null,
 ): NewMakerRouteState & { dialogueTargetRequest: NewMakerDialogueTargetRequest } {
+  const bound = webDevice();
+  if (bound) target = { deviceId: bound.deviceId, deviceName: bound.name };
   dialogueTargetRequestSequence += 1;
   return {
     workspacePrompt: 'dialogue',
@@ -93,6 +96,8 @@ export function makeDialogueNewMakerRouteState(
 export function makeEntryNewMakerRouteState(
   ownerId: string | null = getDataOwnerGeneration().dataOwnerId,
 ): NewMakerRouteState {
+  const bound = webDevice();
+  if (bound) return makeDialogueNewMakerRouteState({ deviceId: bound.deviceId, deviceName: bound.name });
   if (getLastCreatedTaskWorkspace(ownerId)) {
     return { workspacePrompt: 'generic', restoreLastCreatedWorkspace: true };
   }
@@ -178,6 +183,8 @@ export function makeProjectNewMakerRouteState(target: {
   workingDir: string;
   rememberDeviceWorkspace?: boolean;
 }): NewMakerRouteState & { workspaceTargetRequest: NewMakerWorkspaceTargetRequest } {
+  const bound = webDevice();
+  if (bound) target = { ...target, deviceId: bound.deviceId, deviceName: bound.name, remoteHostId: null };
   workspaceTargetRequestSequence += 1;
   const deviceId =
     typeof target.deviceId === 'string' && target.deviceId.trim().length > 0
@@ -214,6 +221,8 @@ export function makeExplicitDialogueWorkspaceRouteState(target: {
   preserveWorkspaceIfSameDevice?: boolean;
   rememberDeviceWorkspace?: boolean;
 }): NewMakerRouteState & { workspaceTargetRequest: NewMakerWorkspaceTargetRequest } {
+  const bound = webDevice();
+  if (bound) target = { ...target, deviceId: bound.deviceId, deviceName: bound.name };
   workspaceTargetRequestSequence += 1;
   const deviceId =
     typeof target.deviceId === 'string' && target.deviceId.trim().length > 0

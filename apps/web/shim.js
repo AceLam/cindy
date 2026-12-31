@@ -5,7 +5,8 @@ import { bytesToHex } from '@noble/hashes/utils';
 import { TAPDB_EVENT_URL_BY_REGION } from '../desktop/src/shared/endpoints.ts';
 import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
 import { createWebDeviceLink } from './webDeviceLink.js';
-import { startDevicePage } from './remote/page.js';
+import { createWebDeviceWorkspace } from './webDeviceWorkspace.js';
+import { deviceClipboard, installDeviceRenderer } from './webDeviceRenderer.js';
 
 (function installCindyHostShim() {
   if (typeof window !== 'undefined') {
@@ -119,7 +120,12 @@ import { startDevicePage } from './remote/page.js';
     syncSnapshots.delete('voiceInput.getDataSnapshot\u0000[]');
     emit('voiceInput.onDataChanged', { ...profile.voiceInput, history: [] });
   }
+  function recordDiagnostic(records, value) {
+    records?.push(value);
+    if (boot.webDeviceLink && records?.length > 200) records.shift();
+  }
   function recordRpcFailure(path, error) {
+    if (boot.webDeviceLink && error !== 'unsupported') error = 'REQUEST_FAILED';
     (window.__cindyRpcFailures ??= []).push({ path, error });
     if (window.__cindyRpcFailures.length > 200) window.__cindyRpcFailures.shift();
   }
@@ -180,7 +186,14 @@ import { startDevicePage } from './remote/page.js';
     const ownerChanged = previous.dataOwnerId !== owner.dataOwnerId;
     const stampChanged = ownerChanged || previous.ownerGeneration !== owner.ownerGeneration;
     const sessionReplaced = ownerChanged || (stampChanged && ownerGenerationKnown);
-    if (sessionReplaced) webDeviceLink?.ownerChanged();
+    if (sessionReplaced) {
+      webDeviceLink?.ownerChanged();
+      workspace?.ownerChanged();
+    }
+    if (webDeviceLink && !owner.dataOwnerId) {
+      location.replace('/');
+      return;
+    }
     if (Number.isInteger(state.ownerGeneration)) ownerGenerationKnown = true;
     if (stampChanged) {
       ownerRead = null;
@@ -230,6 +243,10 @@ import { startDevicePage } from './remote/page.js';
   }
 
   async function requestHost(path, args, method = 'POST', signal) {
+    if (boot.webDeviceLink && !['/api/auth/state', '/api/auth/refresh', '/api/auth/logout',
+      '/api/auth/web-device-accounts', '/api/web-device-link'].includes(path)) {
+      throw unsupportedHostChannel(path);
+    }
     const headers = { 'content-type': 'application/json' };
     const response = await fetch(path, {
       method,
@@ -390,7 +407,8 @@ import { startDevicePage } from './remote/page.js';
     'hostConnection.retry': () => eventConnection?.reconnect(),
     'logToMain': (args) => {
       const [, scope, message] = args ?? [];
-      window.__cindyErrors?.push(`${scope}: ${String(message).slice(0, 400)}`);
+      recordDiagnostic(window.__cindyErrors, boot.webDeviceLink
+        ? 'renderer log' : `${scope}: ${String(message).slice(0, 400)}`);
       return undefined;
     },
     'reportStartupGateStall': () => undefined,
@@ -1114,9 +1132,12 @@ import { startDevicePage } from './remote/page.js';
       },
       onEvent: (parsed) => {
         if (parsed.type === 'host_device_link') {
+          if (workspace && parsed.payload?.deviceId && !workspace.accepts(parsed.payload)) return;
+          if (workspace && parsed.channel === 'device-link:remote-push' && !workspace.active()) return;
           webDeviceLink?.event(parsed);
           return;
         }
+        if (webDeviceLink && parsed.type !== 'auth_changed') return;
         (window.__hostEvents ??= []).push(parsed);
         if (window.__hostEvents.length > 200) window.__hostEvents.shift();
         if (parsed.type === 'auth_changed') {
@@ -1262,6 +1283,16 @@ import { startDevicePage } from './remote/page.js';
 
   const VALUE_CHANNELS = Object.freeze({
     ...webDeviceLink?.values,
+    ...(webDeviceLink ? {
+      firstServiceConnection: false,
+      remoteOutbox: undefined,
+      hostClientMode: false,
+      'theme.attachedMode': undefined,
+      'theme.attachedFamilyId': undefined,
+      composerClipboard: deviceClipboard(),
+      liveScreenRelay: undefined,
+      liveScreenEmbed: undefined,
+    } : {}),
     'hostConnection.client': 'browser',
     'localDb.migration.observeHost': undefined,
     'osRelease': window.__cindyBoot?.osRelease ?? '',
@@ -1276,7 +1307,7 @@ import { startDevicePage } from './remote/page.js';
   function makeNode(path) {
     if (nodeCache.has(path)) return nodeCache.get(path);
     const node = function shimCall(...args) {
-      window.__cindyCalls?.push(path);
+      recordDiagnostic(window.__cindyCalls, path);
       const handler = routes[path];
       if (!handler) return unsupported(path);
       const sync = SYNC_CHANNEL.test(path) || SYNC_CHANNELS[path] === true
@@ -1336,14 +1367,14 @@ import { startDevicePage } from './remote/page.js';
   window.__cindyCalls = [];
   window.__cindyErrors = [];
   window.addEventListener('error', (event) => {
-    window.__cindyErrors.push(String(event.message ?? event.error ?? 'error'));
+    recordDiagnostic(window.__cindyErrors, boot.webDeviceLink ? 'renderer error' : String(event.message ?? event.error ?? 'error'));
   });
   window.addEventListener('unhandledrejection', (event) => {
-    window.__cindyErrors.push('rejection: ' + String(event.reason));
+    recordDiagnostic(window.__cindyErrors, boot.webDeviceLink ? 'unhandled rejection' : 'rejection: ' + String(event.reason));
   });
 
   window.addEventListener('error', (event) => {
-    console.error('[cindy-web] renderer error', event.error ?? event.message);
+    if (!boot.webDeviceLink) console.error('[cindy-web] renderer error', event.error ?? event.message);
   });
   window.addEventListener('focus', () => {
     if (connectionState.status === 'authorization-required') eventConnection?.reconnect();
@@ -1357,8 +1388,18 @@ import { startDevicePage } from './remote/page.js';
   }
   window.addEventListener('pagehide', event => { if (!event.persisted) eventConnection?.stop(); });
   window.addEventListener('pageshow', event => { if (event.persisted) eventConnection?.reconnect(); });
-  const devicePage = webDeviceLink && document.getElementById?.('cindy-device-page');
-  if (devicePage) startDevicePage(devicePage, window.electronAPI);
+  const workspace = webDeviceLink && !webDeviceLink.child ? createWebDeviceWorkspace({
+    bridge: webDeviceLink, listen, emit, ownerStamp,
+    retryHost: () => eventConnection?.reconnect(),
+    exit(reason) {
+      document.body.hidden = true;
+      location.replace(reason === 'pairing' ? '/connect' : reason === 'revoked' ? '/?revoked=1' : '/');
+    },
+  }) : null;
+  if (workspace) {
+    const reflect = installDeviceRenderer({ workspace, routes, emit, settingsMirror, platform: SYNC_VALUES });
+    window.__cindyWebDevice = Object.freeze({ ...workspace.api, reflect });
+  }
   ensureEventStream();
   void pending;
 })();

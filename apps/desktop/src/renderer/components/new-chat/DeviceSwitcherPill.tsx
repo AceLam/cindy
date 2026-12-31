@@ -58,7 +58,7 @@ export function DeviceSwitcherPill({
     [devices, lastUsedAtByDeviceId],
   );
 
-  if (devices.length === 0) return null;
+  if (window.__cindyWebDevice || devices.length === 0) return null;
 
   const localLabel = t('ccAgent.sidebar.machineSwitcher.localMachine');
   const label = resolveDeviceLabel(devices, value, localLabel);

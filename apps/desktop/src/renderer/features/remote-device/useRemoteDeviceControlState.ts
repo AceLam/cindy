@@ -1,3 +1,4 @@
+import { webDevice } from '@/features/device-link/webDevice';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -7,6 +8,7 @@ import {
   parseRemoteDesktopSessionsReply,
   parseRemoteDesktopStandaloneLockReply,
   REMOTE_DESKTOP_CHANNEL,
+  type MachineStatus,
   type RemoteDesktopActiveSession,
 } from '@cindy/device-link';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
@@ -24,6 +26,7 @@ export interface RemoteDeviceActivitySnapshot {
   sessionsSupported: boolean;
   controlUnsupported: boolean;
   runningTasks: number | null;
+  machine?: MachineStatus;
 }
 
 export function useRemoteDeviceControlState(
@@ -163,13 +166,13 @@ export function useRemoteDeviceControlState(
                     return unsupported ? { kind: 'unsupported' as const } : { kind: 'error' as const };
                   });
 
-        const statusPromise: Promise<{ ok: true; runningTasks: number | null } | { ok: false }> = invoke(
+        const statusPromise = invoke(
           deviceId,
           MACHINE_STATUS_CHANNEL,
           [],
           { background: true },
         )
-          .then((raw) => ({ ok: true as const, runningTasks: parseMachineStatus(raw)?.runningTasks ?? null }))
+          .then((raw) => ({ ok: true as const, machine: parseMachineStatus(raw) }))
           .catch(() => ({ ok: false as const }));
 
         const [sessionsResult, statusResult] = await Promise.all([
@@ -181,9 +184,10 @@ export function useRemoteDeviceControlState(
         if (!probeTargetsRef.current.some((item) => item.deviceId === deviceId)) return;
         setActivityById((prev) => {
           const existing = prev[deviceId];
-          const runningTasks = statusResult.ok
-            ? statusResult.runningTasks
-            : (existing?.runningTasks ?? null);
+          const summary = {
+            runningTasks: statusResult.ok ? statusResult.machine?.runningTasks ?? null : existing?.runningTasks ?? null,
+            ...(webDevice() && statusResult.ok && statusResult.machine ? { machine: statusResult.machine } : {}),
+          };
           if (sessionsResult.kind === 'ready') {
             return {
               ...prev,
@@ -191,7 +195,7 @@ export function useRemoteDeviceControlState(
                 sessions: sessionsResult.sessions,
                 sessionsSupported: sessionsResult.supported,
                 controlUnsupported: false,
-                runningTasks,
+                ...summary,
               },
             };
           }
@@ -202,7 +206,7 @@ export function useRemoteDeviceControlState(
                 sessions: [],
                 sessionsSupported: false,
                 controlUnsupported: true,
-                runningTasks,
+                ...summary,
               },
             };
           }
@@ -213,7 +217,7 @@ export function useRemoteDeviceControlState(
                 sessions: [],
                 sessionsSupported: false,
                 controlUnsupported: false,
-                runningTasks,
+                ...summary,
               },
             };
           }
@@ -223,7 +227,7 @@ export function useRemoteDeviceControlState(
               sessions: existing?.sessions ?? [],
               sessionsSupported: existing?.sessionsSupported ?? false,
               controlUnsupported: false,
-              runningTasks,
+              ...summary,
             },
           };
         });
@@ -332,7 +336,7 @@ export function useRemoteDeviceControlState(
   const refreshActive = useCallback(() => {
     for (const target of probeTargetsRef.current) {
       const known = activityRef.current[target.deviceId];
-      if (known && (known.sessions.length > 0 || (known.runningTasks ?? 0) > 0)) void probeDevice(target);
+      if (known && (known.machine || known.sessions.length > 0 || (known.runningTasks ?? 0) > 0)) void probeDevice(target);
     }
   }, [probeDevice]);
 

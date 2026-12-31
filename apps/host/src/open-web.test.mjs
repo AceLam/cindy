@@ -9,6 +9,7 @@ import { publishHostEndpoint } from './control.mjs';
 import { openDeviceWeb } from './open-web.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
+const renderer = () => fs.readFileSync(path.join(root, 'apps/desktop/src/renderer/index.html'), 'utf8');
 const profile = path.resolve('fixture/Library/Application Support/CindyHost/global');
 const env = { CINDY_HOST_DATA_DIR: profile, CINDY_HOST_REGION: 'global', CINDY_HOST_PORT: '0' };
 const host = { webDeviceLink: true, instanceId: 'fixture', region: 'global', running: true };
@@ -20,7 +21,7 @@ test('host:open starts the source Host in device mode and waits for startup befo
   const calls = [];
   const result = await openDeviceWeb({
     env, inspect: async dir => { assert.equal(dir, profile); return null; },
-    exists: () => true,
+    exists: () => true, read: renderer,
     start: async options => {
       calls.push('serve');
       assert.equal(options.command, process.execPath);
@@ -91,9 +92,16 @@ test('missing build outputs show only the necessary preparation commands and nev
     ['index.html', 'vite build', 'prepare-core'],
   ]) {
     await assert.rejects(openDeviceWeb({
-      env, inspect: async () => null, exists: file => !file.endsWith(missing), start: unexpected, open: unexpected,
+      env, inspect: async () => null, exists: file => !file.endsWith(missing), read: renderer, start: unexpected, open: unexpected,
     }), error => error.message.includes(command) && !error.message.includes(other));
   }
+});
+
+test('a renderer built before the device picker requires a rebuild even if the entry exists', async () => {
+  await assert.rejects(openDeviceWeb({
+    env, inspect: async () => null, exists: () => true, read: () => '<html><head></head></html>',
+    start: unexpected, open: unexpected,
+  }), /vite build/);
 });
 
 test('a regular, outdated or different-region Host never receives a pairing request or gets replaced', async () => {
@@ -103,7 +111,7 @@ test('a regular, outdated or different-region Host never receives a pairing requ
     }), /pnpm start-host stop/);
   }
   await assert.rejects(openDeviceWeb({
-    env, inspect: async () => null, exists: () => true, start: async () => ({ ...host, webDeviceLink: false }),
+    env, inspect: async () => null, exists: () => true, read: renderer, start: async () => ({ ...host, webDeviceLink: false }),
     request: unexpected, open: unexpected,
   }), /pnpm start-host stop/);
 });
@@ -111,7 +119,7 @@ test('a regular, outdated or different-region Host never receives a pairing requ
 test('startup and browser failures stay actionable without printing private diagnostics', async () => {
   const fail = async () => { throw new Error('private data'); };
   const options = { env, inspect: async () => host, request: async () => ({ authenticated: true }), start: unexpected, open: unexpected };
-  await assert.rejects(openDeviceWeb({ ...options, inspect: async () => null, exists: () => true, start: fail }),
+  await assert.rejects(openDeviceWeb({ ...options, inspect: async () => null, exists: () => true, read: renderer, start: fail }),
     error => error.message.includes('host-background.log') && !error.message.includes('private data'));
   for (const auth of [{ mode: 'local' }, { hostUnavailable: { reason: 'private data' } }])
     await assert.rejects(openDeviceWeb({ ...options, request: async () => auth }), /pnpm start-host status/);

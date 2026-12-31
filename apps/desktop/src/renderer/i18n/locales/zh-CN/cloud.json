@@ -36,6 +36,13 @@
     }
   },
   "cloudSettings": {
+    "desktop": {
+      "lifecycleAnnouncement": "连接状态通知",
+      "concurrency": "并发上限",
+      "hiddenPlugins": "在侧栏中隐藏的插件",
+      "replacePersona": "仅填写要替换的新内容。设备不会返回原文。",
+      "unavailable": "这台设备暂不支持此项设置"
+    },
     "imConnectionDetailsUnavailable": "{{name}} 未提供完整的账号详情，此处仅展示已返回的信息。",
     "moreSettings": "更多设置",
     "moreSettingsFallback": "其他设置请在「{{name}}」上修改。",

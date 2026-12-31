@@ -1,3 +1,4 @@
+import { webDevice } from './webDevice';
 import { isOrdinaryTaskListSession } from '../../../shared/sessionSource';
 
 import { useSyncExternalStore } from 'react';
@@ -9,6 +10,13 @@ export const MACHINE_LOCAL = 'local';
 
 export type MachineSelection = typeof MACHINE_ALL | readonly string[];
 
+let boundSelection: readonly string[] | null = null;
+function webSelection(): readonly string[] | null {
+  const id = webDevice()?.deviceId;
+  if (!id) return null;
+  if (boundSelection?.[0] !== id) boundSelection = Object.freeze([id]);
+  return boundSelection;
+}
 const STORAGE_KEY = 'cc-agent.sidebar.selectedMachines';
 
 export function canonicalizeMachineEntries(entries: readonly string[]): string[] {
@@ -50,7 +58,7 @@ export function parseMachineSelection(raw: string | null): MachineSelection {
 }
 
 function loadPersistedSelection(ownerId: string | null): MachineSelection {
-  return parseMachineSelection(readSidebarOwnerStorage(STORAGE_KEY, ownerId));
+  return webSelection() ?? parseMachineSelection(readSidebarOwnerStorage(STORAGE_KEY, ownerId));
 }
 
 function persistSelection(selection: MachineSelection): void {
@@ -66,6 +74,7 @@ function emit(): void {
 }
 
 function commit(next: MachineSelection): boolean {
+  if (webSelection()) return false;
   if (machineSelectionEquals(currentSelection, next)) return false;
   currentSelection = next === MACHINE_ALL ? MACHINE_ALL : canonicalizeMachineEntries(next);
   emit();
@@ -92,7 +101,7 @@ function reloadSelection(event: StorageEvent): void {
 }
 
 export function getSelectedMachineId(): MachineSelection {
-  return currentSelection;
+  return webSelection() ?? currentSelection;
 }
 
 export function setSelectedMachineId(next: MachineSelection): void {
@@ -141,6 +150,8 @@ export function normalizeSelectedMachineId(
   raw: MachineSelection,
   availableDeviceIds: readonly string[] | null,
 ): MachineSelection {
+  const bound = webSelection();
+  if (bound) return bound;
   if (raw === MACHINE_ALL || availableDeviceIds === null) return raw;
   const kept = raw.filter((e) => e === MACHINE_LOCAL || availableDeviceIds.includes(e));
   if (kept.length === raw.length) return raw;
@@ -153,6 +164,8 @@ export function selectVisibleSessions(
   selection: MachineSelection,
 ): Session[] {
   const isOrdinaryTask = isOrdinaryTaskListSession;
+  const bound = webDevice();
+  if (bound) return remoteSessions.filter(s => s.deviceLinkDeviceId === bound.deviceId && isOrdinaryTask(s));
   const visibleLocal = localSessions.filter(isOrdinaryTask);
   const visibleRemote = remoteSessions.filter(isOrdinaryTask);
   if (selection === MACHINE_ALL) return [...visibleLocal, ...visibleRemote];

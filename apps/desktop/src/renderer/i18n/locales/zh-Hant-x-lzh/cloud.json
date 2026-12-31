@@ -36,6 +36,13 @@
     }
   },
   "cloudSettings": {
+    "desktop": {
+      "lifecycleAnnouncement": "連斷之報",
+      "concurrency": "並行之限",
+      "hiddenPlugins": "側欄所隱法器",
+      "replacePersona": "欲易其文，方錄新辭。原文留於彼機。",
+      "unavailable": "此機尚不支援此設"
+    },
     "imConnectionDetailsUnavailable": "{{name}} 未供名籍全詳，此處唯示其所返者。",
     "moreSettings": "更多規制",
     "moreSettingsFallback": "餘項規制，請於「{{name}}」上改之。",

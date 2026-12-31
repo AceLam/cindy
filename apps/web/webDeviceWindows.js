@@ -18,6 +18,7 @@ function unwrap(reply) {
 }
 
 export function createWebDeviceWindows({ ownerStamp, invoke, remote, emit, listen, ready }) {
+  const handoffs = window.sessionStorage;
   const target = takeTarget();
   const viewers = new Map();
   const active = () => {
@@ -36,7 +37,7 @@ export function createWebDeviceWindows({ ownerStamp, invoke, remote, emit, liste
     const key = 'cindy-device-tab-' + id;
     url.searchParams.set(view, '1');
     url.searchParams.set('deviceTab', id);
-    window.sessionStorage.setItem(key, JSON.stringify({ view, deviceId, name, handoff, owner: ownerStamp() }));
+    handoffs.setItem(key, JSON.stringify({ view, deviceId, name, handoff, owner: ownerStamp() }));
     try {
       const tab = window.open(url.href, '_blank');
       if (!tab) throw new Error('WINDOW_OPEN_FAILED');
@@ -44,7 +45,7 @@ export function createWebDeviceWindows({ ownerStamp, invoke, remote, emit, liste
         viewers.set(deviceId, tab);
         emit('onActiveRemoteDesktopTargetsChanged', active());
       }
-    } finally { window.sessionStorage.removeItem(key); }
+    } finally { handoffs.removeItem(key); }
   }
   let opening;
   async function wait() {

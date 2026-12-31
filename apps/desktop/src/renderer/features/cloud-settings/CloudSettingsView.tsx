@@ -1,5 +1,6 @@
 import {
   Suspense,
+  lazy,
   useEffect,
   useMemo,
   useRef,
@@ -15,7 +16,9 @@ import {
   useOutletContext,
 } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { CalendarClock, Cloud, Laptop, MoreHorizontal } from 'lucide-react';
+import type { PreferenceTab } from './webPreferences';
+import { CalendarClock, Cloud, Keyboard, Laptop, MoreHorizontal, Palette } from 'lucide-react';
+import { webDevice } from '@/features/device-link/webDevice';
 import { isCloudDeviceId } from '@cindy/device-link';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { Button } from '@/components/ui/button';
@@ -98,6 +101,7 @@ export function CloudSettingsPanel({
   focusMaintenance = false,
   version,
   initialTab,
+  initialPreference = 'general',
   visibility = CLOUD_SETTINGS_VISIBILITY,
   onOpenDeviceCard,
   upgrading = false,
@@ -119,6 +123,7 @@ export function CloudSettingsPanel({
   focusMaintenance?: boolean;
   version?: string;
   initialTab?: CloudSettingsPageTab;
+  initialPreference?: PreferenceTab;
   visibility?: CloudSettingsVisibility;
   onOpenDeviceCard?(): void;
   upgrading?: boolean;
@@ -136,6 +141,8 @@ export function CloudSettingsPanel({
   const [tab, setTab] = useState<CloudSettingsPageTab>(
     initialTab ?? (showInstance ? 'instance' : (groups[0] ?? 'more')),
   );
+  const [preference, setPreference] = useState<PreferenceTab>(initialPreference);
+  const webTab = client.webPreferences && tab === 'more' && (preference === 'appearance' || preference === 'shortcuts');
   const activeDomains = cloudTabDomains(visibility, tab);
   const outlet = useOutletContext<{ sidebarWidth?: number } | null>();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -151,7 +158,7 @@ export function CloudSettingsPanel({
   const [deviceId, setDeviceId] = useState('');
   const [runtimeKind, setRuntimeKind] = useState<CloudSettingsCapabilities['runtimeKind']>();
   const isHostRuntime = runtimeKind === 'host';
-  const modelsReadOnly = target === 'device' && !trial && runtimeKind === 'desktop';
+  const modelsReadOnly = !webDevice() && target === 'device' && !trial && runtimeKind === 'desktop';
   const [cpuCount, setCpuCount] = useState<number | undefined>();
   const [states, setStates] = useState<Partial<Record<CloudSettingsDomain, CloudSettingsState>>>(
     {},
@@ -288,18 +295,28 @@ export function CloudSettingsPanel({
     document.addEventListener('visibilitychange', visibility);
     return () => document.removeEventListener('visibilitychange', visibility);
   }, []);
-  const leave = async (destination: () => void = onBack) => {
+  const discardChanges = () => confirm({
+    title: t('bots.memory.unsavedTitle'),
+    description: t('bots.remoteSettings.leaveDescription'),
+    confirmText: t('bots.memory.discard'),
+    cancelText: t('bots.memory.continueEditing'),
+  });
+  const openTab = async (next: CloudSettingsPageTab, section?: PreferenceTab, entry?: SettingsSearchEntry | null) => {
     if (pending.current) return;
-    if (
-      dirty.current.size &&
-      !(await confirm({
-        title: t('bots.memory.unsavedTitle'),
-        description: t('bots.remoteSettings.leaveDescription'),
-        confirmText: t('bots.memory.discard'),
-        cancelText: t('bots.memory.continueEditing'),
-      }))
-    )
-      return;
+    if (tab === 'more' && (next !== tab || (section && section !== preference))
+      && [...dirty.current].some(key => key.startsWith('web:')) && !await discardChanges()) return;
+    if (!alive.current || pending.current) return;
+    if (section) setPreference(section);
+    setTab(next);
+    if (entry !== undefined) {
+      setSearchNavigation(previous => ({ entry, activation: previous.activation + 1 }));
+    } else {
+      setSearchNavigation({ entry: null, activation: 0 });
+      setResult(undefined);
+    }
+  };
+  const leave = async (destination: () => void = onBack) => {
+    if (pending.current || (dirty.current.size && !await discardChanges())) return;
     void sync.dispose().then(() => client.close());
     destination();
   };
@@ -649,70 +666,44 @@ export function CloudSettingsPanel({
                       label: t('cloudSettings.instance.title'),
                       icon: Cloud,
                       selected: tab === 'instance',
-                      onSelect: () => {
-                        if (!pending.current) {
-                          setTab('instance');
-                          setSearchNavigation({ entry: null, activation: 0 });
-                        }
-                      },
+                      onSelect: () => void openTab('instance'),
                     }
                   : undefined
               }
-              extraTabs={
-                schedules
-                  ? [
+              extraTabs={[
+                ...(client.webPreferences ? (['appearance', 'shortcuts'] as const).map(id => ({
+                  id,
+                  label: t('settings.tabs.' + id),
+                  icon: id === 'appearance' ? Palette : Keyboard,
+                  selected: tab === 'more' && preference === id,
+                  onSelect: () => void openTab('more', id),
+                })) : []),
+                ...(schedules ? [
                       {
                         id: 'schedules',
                         label: t('remoteDevice.schedules.title'),
                         icon: CalendarClock,
                         selected: tab === 'schedules',
-                        onSelect: () => {
-                          if (!pending.current) {
-                            setTab('schedules');
-                            setSearchNavigation({ entry: null, activation: 0 });
-                            setResult(undefined);
-                          }
-                        },
+                        onSelect: () => void openTab('schedules'),
                       },
-                    ]
-                  : undefined
-              }
+                    ] : []),
+              ]}
               trailingTab={
                 visibility.more
                   ? {
                       id: 'more',
                       label: t('cloudSettings.moreSettings'),
                       icon: MoreHorizontal,
-                      selected: tab === 'more',
-                      onSelect: () => {
-                        if (!pending.current) {
-                          setTab('more');
-                          setSearchNavigation({ entry: null, activation: 0 });
-                          setResult(undefined);
-                        }
-                      },
+                      selected: tab === 'more' && !webTab,
+                      onSelect: () => void openTab('more', webTab ? 'general' : undefined),
                     }
                   : undefined
               }
               allowSearchEntry={allowSearchEntry}
-              onSelectTab={(next) => {
-                if (!pending.current) {
-                  setTab(next as CloudSettingsTab);
-                  setSearchNavigation({ entry: null, activation: 0 });
-                  setResult(undefined);
-                }
-              }}
+              onSelectTab={next => void openTab(next as CloudSettingsTab)}
               onSelectSearchResult={({ tab: next, sectionId }) => {
-                if (!pending.current) {
-                  const entry = resolveSettingsSearchEntry(next, sectionId);
-                  setTab(
-                    (entry && cloudSearchEntryTab(visibility, entry)) ?? (next as CloudSettingsTab),
-                  );
-                  setSearchNavigation((previous) => ({
-                    entry,
-                    activation: previous.activation + 1,
-                  }));
-                }
+                const entry = resolveSettingsSearchEntry(next, sectionId);
+                void openTab((entry && cloudSearchEntryTab(visibility, entry)) ?? (next as CloudSettingsTab), undefined, entry);
               }}
             />
           </SettingsSidebar>
@@ -919,7 +910,17 @@ export function CloudSettingsPanel({
                     id="settings-panel-more"
                     aria-labelledby="settings-tab-more"
                   >
-                    <SettingsSection variant="page" title={t('cloudSettings.moreSettings')}>
+                    {client.webPreferences ? tab === 'more' && (
+                      <Suspense fallback={null}>
+                        <WebDevicePreferences client={client} tab={preference} select={next => void openTab('more', next)}
+                          changed={changed} refresh={epoch}
+                          disabled={!online || reconnecting || writing || loading}
+                          writing={next => {
+                            pending.current = next;
+                            setWriting(next);
+                          }} />
+                      </Suspense>
+                    ) : <SettingsSection variant="page" title={t('cloudSettings.moreSettings')}>
                       <SettingsCard className="p-5">
                         <CloudDesktopFallback
                           deviceId={deviceId}
@@ -929,7 +930,7 @@ export function CloudSettingsPanel({
                           canOpenRemoteDesktop={canOpenRemoteDesktop}
                         />
                       </SettingsCard>
-                    </SettingsSection>
+                    </SettingsSection>}
                   </div>
                 )}
               </div>
@@ -942,12 +943,17 @@ export function CloudSettingsPanel({
   );
 }
 
+const WebDevicePreferences = lazy(async () => ({
+  default: (await import('./WebDevicePreferences')).WebDevicePreferences,
+}));
+
 type CloudPluginPage = ComponentType<{ deviceId: string; name: string; active: boolean }>;
 
 export function CloudSettingsView({ plugins }: { plugins?: CloudPluginPage }) {
   const [params] = useSearchParams();
-  const selected = params.get('deviceId');
-  if (selected && !isCloudDeviceId(selected)) {
+  const bound = webDevice();
+  const selected = bound?.deviceId ?? params.get('deviceId');
+  if (selected && (bound || !isCloudDeviceId(selected))) {
     return <DeviceLinkSettingsView key={selected} deviceId={selected} plugins={plugins} />;
   }
   return <CisCloudSettingsGate plugins={plugins} />;
@@ -958,6 +964,24 @@ function CisCloudSettingsGate({ plugins }: { plugins?: CloudPluginPage }) {
   if (access === 'checking') return null;
   if (access !== 'allowed') return <Navigate to="/settings" replace />;
   return <AuthorizedCloudSettingsView plugins={plugins} />;
+}
+
+function webPreferenceFromTab(tab: string | null): PreferenceTab | undefined {
+  switch (tab) {
+    case 'appearance':
+    case 'shortcuts':
+    case 'usage':
+    case 'memory':
+    case 'dictionary':
+    case 'workspace':
+    case 'models':
+    case 'messaging':
+    case 'plugins':
+      return tab;
+    case 'remote-control': return 'remoteControl';
+    case 'voice-input': return 'dictionary';
+    default: return;
+  }
 }
 
 function DeviceLinkSettingsView({
@@ -1002,11 +1026,12 @@ function DeviceLinkSettingsView({
         !returnTo.startsWith('/device-settings') &&
         !returnTo.startsWith('/cloud-settings')
         ? returnTo
-        : '/settings?tab=remote-control&devices=open',
+        : webDevice() ? '/cc-agent' : '/settings?tab=remote-control&devices=open',
     );
   const linkedTab = params.get('tab');
-  const initialTab: CloudSettingsPageTab | undefined =
-    linkedTab === 'schedules' ? 'schedules' : cloudTabFromLink(visibility, linkedTab);
+  const initialPreference = webDevice() ? webPreferenceFromTab(linkedTab) : undefined;
+  const initialTab: CloudSettingsPageTab | undefined = initialPreference
+    ? 'more' : linkedTab === 'schedules' ? 'schedules' : cloudTabFromLink(visibility, linkedTab);
   return (
     <CloudSettingsPanel
       key={scope}
@@ -1034,11 +1059,12 @@ function DeviceLinkSettingsView({
       onBack={back}
       version={device?.appVersion ?? undefined}
       initialTab={initialTab}
+      initialPreference={initialPreference}
       visibility={visibility}
       canOpenRemoteDesktop={
         device ? device.remoteDesktopEnabled !== false && canBeControlledPlatform(device.platform, device.app) : false
       }
-      onOpenDeviceCard={() => navigate(cloudInstanceDevicePath(selected))}
+      onOpenDeviceCard={webDevice() ? undefined : () => navigate(cloudInstanceDevicePath(selected))}
     />
   );
 }

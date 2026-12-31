@@ -8,6 +8,7 @@ import {
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { i18n } from '@/i18n';
+import { toOsAbsolutePath } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 import { createFileTransferToast, type FileTransferObserver } from './fileTransferProgress';
 import { toast } from './toast';
 import type { SessionFileOrigin } from './sessionFileOrigin';
@@ -83,7 +84,7 @@ export async function openRemoteChatFile(
   workdir: string,
   absPath: string,
 ): Promise<void> {
-  if (isRemoteFileOpenBlocked(absPath)) {
+  if (window.__cindyWebDevice || isRemoteFileOpenBlocked(absPath)) {
     await downloadRemoteChatEntry(origin, workdir, absPath);
     return;
   }
@@ -108,6 +109,12 @@ function chatDownloadErrorText(code: ChatDownloadFailureCode): string {
   return chatFileErrorText(code);
 }
 
+export function webFileDownload(deviceId: string | null | undefined, remoteHostId: string | null | undefined, workdir: string) {
+  if (!deviceId || remoteHostId || window.__cindyWebDevice?.getSnapshot().device?.deviceId !== deviceId) return;
+  return ({ relPath }: { relPath: string }) =>
+    void downloadRemoteChatEntry({ kind: 'device', deviceId }, workdir, toOsAbsolutePath(workdir, relPath));
+}
+
 export async function downloadRemoteChatEntry(
   origin: RemoteFileOrigin,
   workdir: string,
@@ -125,11 +132,13 @@ export async function downloadRemoteChatEntry(
       }));
     if (progress.cancelled) return;
     if (!res.ok) {
+      if (window.__cindyWebDevice && String(res.code) === 'CANCELLED') return;
       toast.error(chatDownloadErrorText(res.code));
       return;
     }
     if (res.stale) toast.warning(i18n.t('chat.remoteFile.staleCopy'));
     if (res.skipped > 0) toast.warning(i18n.t('chat.remoteFile.downloadSkipped'));
+    if (window.__cindyWebDevice) return;
     const shown = await window.electronAPI.showItemInFolder({ filePath: res.path });
     if (!shown.success) toast.error(shown.error ?? i18n.t('chat.media.openFolderFailed'));
   } finally {

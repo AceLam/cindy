@@ -15,9 +15,8 @@ const isRegionScreenshotEditor = urlParams.get('regionScreenshotEditor') === '1'
 const isRegionScreenshotPin = urlParams.get('regionScreenshotPin') === '1';
 const isQuotaTray = urlParams.get('quotaTray') === '1';
 
-void i18nReady
-  .then(() =>
-    isVoiceInputOverlayView
+function loadRenderer() {
+  return isVoiceInputOverlayView
       ? import('./voice-input-overlay-entry')
       : isCloudLoginWindow
       ? import('./cloud-login-entry')
@@ -39,8 +38,16 @@ void i18nReady
               ? import('./region-screenshot-pin-entry')
               : isQuotaTray
                 ? import('./quota-tray-entry')
-                : import('./main-entry'),
-  )
+                : import('./main-entry');
+}
+
+void i18nReady
+  .then(async () => {
+    const session = window.__cindyWebDevice;
+    if (!session) return loadRenderer();
+    const { startWebDevice } = await import('./web-device-entry');
+    startWebDevice(session);
+  })
   .catch((error: unknown) => {
     window.electronAPI?.logToMain?.(
       'error',

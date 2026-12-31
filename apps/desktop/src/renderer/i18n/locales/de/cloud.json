@@ -36,6 +36,13 @@
     }
   },
   "cloudSettings": {
+    "desktop": {
+      "lifecycleAnnouncement": "Verbindungsbenachrichtigungen",
+      "concurrency": "Maximale Parallelität",
+      "hiddenPlugins": "In der Seitenleiste ausgeblendete Plugins",
+      "replacePersona": "Nur Ersatztext eingeben. Der Originaltext bleibt auf dem Gerät.",
+      "unavailable": "Dieses Gerät unterstützt diese Einstellung nicht."
+    },
     "imConnectionDetailsUnavailable": "{{name}} hat keine vollständigen Kontodetails zurückgegeben. Es werden nur die erhaltenen Informationen angezeigt.",
     "moreSettings": "Weitere Einstellungen",
     "moreSettingsFallback": "Ändere andere Einstellungen auf „{{name}}“.",

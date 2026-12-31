@@ -379,7 +379,7 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
   }, []);
 
   const effectiveScope = useMemo(
-    () => resolveEffectiveDeviceScope(scope, availableRemoteIds, devicesLoaded),
+    () => window.__cindyWebDevice?.getSnapshot().device?.deviceId ?? resolveEffectiveDeviceScope(scope, availableRemoteIds, devicesLoaded),
     [availableRemoteIds, devicesLoaded, scope],
   );
 

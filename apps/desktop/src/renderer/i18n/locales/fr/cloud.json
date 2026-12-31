@@ -36,6 +36,13 @@
     }
   },
   "cloudSettings": {
+    "desktop": {
+      "lifecycleAnnouncement": "Notifications de connexion",
+      "concurrency": "Limite de simultanéité",
+      "hiddenPlugins": "Extensions masquées dans la barre latérale",
+      "replacePersona": "Saisissez le texte de remplacement. Le texte original reste sur l’appareil.",
+      "unavailable": "Cet appareil ne prend pas en charge ce réglage."
+    },
     "imConnectionDetailsUnavailable": "{{name}} n'a pas renvoyé tous les détails du compte. Seules les informations reçues sont affichées.",
     "moreSettings": "Autres paramètres",
     "moreSettingsFallback": "Modifiez les autres paramètres sur « {{name}} ».",
