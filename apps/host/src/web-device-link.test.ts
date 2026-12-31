@@ -310,7 +310,7 @@ test('delivery never retries a remote write or echoes a peer diagnostic', async 
   assert.doesNotMatch(JSON.stringify(reply), /private error/);
 });
 
-async function host(t: TestContext, remote = true) {
+async function host(t: TestContext, remote = true, authAccounts?: Record<string, unknown>) {
   const { context, service } = fixture();
   const webAuth = createWebAuth();
   const events = createEventHub();
@@ -319,7 +319,9 @@ async function host(t: TestContext, remote = true) {
   t.after(() => fs.rmSync(webDir, { recursive: true, force: true }));
   const server = createHostServer({
     token: 'test-token', webAuth, events, readSessionOwnerStamp: () => context.owner,
-    webDeviceLink: remote ? service : undefined, bootValues: { sidebar: { text: 'local-only-sidebar' },
+    webDeviceLink: remote ? service : undefined,
+    ...(authAccounts ? { authAccounts } : {}),
+    bootValues: { sidebar: { text: 'local-only-sidebar' },
       auth: { user: { id: initial.dataOwnerId }, ownerId: initial.dataOwnerId } },
     webDir, shimPath: fileURLToPath(new URL('../../web/shim.js', import.meta.url)),
   });
@@ -443,4 +445,65 @@ test('the shipped browser bridge opens a live connection, reads, writes and rece
   await api.closeLink(deviceId);
   assert.equal(context.calls.filter(call => call.channel === 'maker:input:enqueue').length, 1);
   assert.equal(window.__cindyErrors?.length, 0);
+});
+
+test('paired browser can sign in via /api/auth/web-device-login only while signed out', async t => {
+  const calls: Array<{ name: string; value?: unknown }> = [];
+  const authAccounts = {
+    getLoginState: async () => { calls.push({ name: 'state' }); return { success: true, state: { step: 'identifier' } }; },
+    dispatchLoginAction: async (action: unknown) => {
+      calls.push({ name: 'action', value: action });
+      return { success: true, state: { step: 'browser-redirect' } };
+    },
+    getCaptchaChallengeUrl: () => { calls.push({ name: 'captcha-url' }); return 'https://auth.example.invalid/captcha'; },
+    cancelAdd: () => { calls.push({ name: 'cancel' }); return { cancelled: true }; },
+  };
+  const disabled = await host(t, false, authAccounts);
+  assert.equal((await fetch(disabled.origin + '/api/auth/web-device-login', {
+    method: 'POST', headers: disabled.headers, body: JSON.stringify({ op: 'state' }),
+  })).status, 404);
+  const missingAccounts = await host(t, true);
+  missingAccounts.context.owner.dataOwnerId = '';
+  assert.equal((await fetch(missingAccounts.origin + '/api/auth/web-device-login', {
+    method: 'POST', headers: missingAccounts.headers, body: JSON.stringify({ op: 'state' }),
+  })).status, 404);
+
+  const { context, webAuth, origin, headers, cookie } = await host(t, true, authAccounts);
+  const post = (h: Record<string, string>, payload: unknown) =>
+    fetch(origin + '/api/auth/web-device-login', { method: 'POST', headers: h, body: JSON.stringify(payload) });
+
+  assert.equal((await post(headers, { op: 'state' })).status, 403);
+  context.owner.dataOwnerId = '';
+  assert.equal((await post({}, { op: 'state' })).status, 401);
+  assert.equal((await post({ authorization: 'Bearer test-token' }, { op: 'state' })).status, 403);
+  assert.equal((await post({ ...headers, origin: 'https://example.org' }, { op: 'state' })).status, 403);
+  assert.equal((await post({ ...headers, 'sec-fetch-site': 'cross-site' }, { op: 'state' })).status, 403);
+  assert.equal((await post({ cookie, origin }, { op: 'state' })).status, 403);
+  assert.equal((await post(headers, { op: 'unknown' })).status, 400);
+
+  const stateRes = await post(headers, { op: 'state' });
+  assert.equal(stateRes.status, 200);
+  assert.deepEqual(await stateRes.json(), { success: true, state: { step: 'identifier' } });
+
+  const action = { type: 'start-browser', kind: 'social', providerId: 'google' };
+  const actionRes = await post(headers, { op: 'action', action });
+  assert.equal(actionRes.status, 200);
+  assert.deepEqual(await actionRes.json(), { success: true, state: { step: 'browser-redirect' } });
+
+  const captchaRes = await post(headers, { op: 'captcha-url' });
+  assert.equal(captchaRes.status, 200);
+  assert.equal(await captchaRes.json(), 'https://auth.example.invalid/captcha');
+
+  assert.deepEqual(calls, [
+    { name: 'state' },
+    { name: 'action', value: action },
+    { name: 'captcha-url' },
+  ]);
+
+  webAuth.clear();
+  assert.deepEqual(calls.at(-1), { name: 'cancel' });
+
+  context.owner.dataOwnerId = initial.dataOwnerId;
+  const freshCookie = 'cindy_host_web=' + webAuth.exchange(webAuth.pair());
+  assert.equal((await post({ ...headers, cookie: freshCookie }, { op: 'state' })).status, 403);
 });

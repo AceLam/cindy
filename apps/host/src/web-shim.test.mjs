@@ -132,6 +132,47 @@ test('the startup check passes when any bundled agent is ready', async () => {
   }
 });
 
+test('the startup check passes in remote web device mode without local agents', async () => {
+  const b = browser();
+  const harness = { 'claude-code': false, codex: false, pi: false };
+  for (const flag of [{ webDeviceLogin: true }, { webDeviceLink: true }]) {
+    b.window.__cindyBoot = { ...flag, harness };
+    assert.equal((await b.api.checkEnvironment()).allPassed, true, JSON.stringify(flag));
+  }
+});
+
+test('webDeviceLogin routes login IPC to /api/auth/web-device-login and refreshes auth on completion', async () => {
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const def = browser();
+  assert.deepEqual(plain(await def.api.authGetLoginState()), { success: true, state: { step: 'entry' } });
+  await assert.rejects(def.api.authDispatchLoginAction({ type: 'reset' }), /HOST_CHANNEL_UNSUPPORTED/);
+  await assert.rejects(def.api.authGetCaptchaChallengeUrl(), /HOST_CHANNEL_UNSUPPORTED/);
+
+  let b = browser((url, body) => {
+    if (url === '/api/auth/web-device-login') {
+      if (body?.op === 'state') return { success: true, state: { step: 'identifier' } };
+      if (body?.op === 'action') return { success: true, state: { step: 'completed' } };
+      if (body?.op === 'captcha-url') return 'https://auth.example.invalid/captcha';
+    }
+    if (url === '/api/auth/state') {
+      return { authenticated: true, dataOwnerId: 'owner-1', ownerGeneration: 2, user: { id: 'owner-1' } };
+    }
+    return {};
+  });
+  b.window.__cindyBoot = { webDeviceLogin: true };
+  assert.deepEqual(plain(await b.api.authGetLoginState()), { success: true, state: { step: 'identifier' } });
+  assert.equal(await b.api.authGetCaptchaChallengeUrl(), 'https://auth.example.invalid/captcha');
+  assert.deepEqual(plain(await b.api.authDispatchLoginAction({ type: 'reset' })), { success: true, state: { step: 'completed' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(plain(b.calls.map(c => ({ url: c.url, body: c.body }))), [
+    { url: '/api/auth/web-device-login', body: { op: 'state' } },
+    { url: '/api/auth/web-device-login', body: { op: 'captcha-url' } },
+    { url: '/api/auth/web-device-login', body: { op: 'action', action: { type: 'reset' } } },
+    { url: '/api/auth/state', body: {} },
+  ]);
+  assert.deepEqual(b.redirects, ['/']);
+});
+
 test('both auth API shapes use the same Host routes', async () => {
   const b = browser(() => ({ isAuthenticated: true }));
   await b.api.auth.getState();

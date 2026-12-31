@@ -169,7 +169,7 @@ import { startDevicePage } from './remote/page.js';
     void readOwnerData(ownerRead);
   }
   function applyAuthState(state) {
-    if (boot.webDeviceLogin && state.authenticated && state.dataOwnerId) {
+    if (window.__cindyBoot?.webDeviceLogin && state.authenticated && state.dataOwnerId) {
       location.replace('/');
       return;
     }
@@ -590,20 +590,41 @@ import { startDevicePage } from './remote/page.js';
     'localDb.ensureReady': () => ({ ready: true }),
     'authEnterLocal': () => unsupported('authEnterLocal'),
     'authExitLocal': () => routes['authInitialize'](),
-    'authGetLoginState': () => ({ success: true, state: { step: 'entry' } }),
+    'authGetLoginState': () => (
+      window.__cindyBoot?.webDeviceLogin === true
+        ? requestHost('/api/auth/web-device-login', { op: 'state' })
+        : { success: true, state: { step: 'entry' } }
+    ),
+    'authDispatchLoginAction': ([action]) => {
+      if (window.__cindyBoot?.webDeviceLogin !== true) return unsupported('authDispatchLoginAction');
+      return requestHost('/api/auth/web-device-login', { op: 'action', action }).then((result) => {
+        if (result?.success && result?.state?.step === 'completed') {
+          void hostChannels['auth.getState']().then(applyAuthState).catch(() => {});
+        }
+        return result;
+      });
+    },
+    'authGetCaptchaChallengeUrl': () => (
+      window.__cindyBoot?.webDeviceLogin === true
+        ? requestHost('/api/auth/web-device-login', { op: 'captcha-url' })
+        : unsupported('authGetCaptchaChallengeUrl')
+    ),
     'authInitialize': () => hostChannels['auth.getState'](),
     'authRefresh': () => hostChannels['auth.refresh'](),
     'checkEnvironment': () => {
-      const harness = window.__cindyBoot?.harness ?? {};
+      const bootState = window.__cindyBoot ?? {};
+      const harness = bootState.harness ?? {};
       const entry = (ready) => (ready ? { status: 'passed' } : { status: 'failed', error: 'not installed' });
-      const allPassed = Boolean(harness['claude-code'] || harness.codex || harness.pi);
+      const allPassed = Boolean(
+        bootState.webDeviceLogin || bootState.webDeviceLink || harness['claude-code'] || harness.codex || harness.pi,
+      );
       return {
         claudeCode: entry(harness['claude-code']),
         codex: entry(harness.codex),
         pi: harness.pi ? { status: 'passed' } : { status: 'skipped' },
         ripgrep: harness.ripgrep ? { status: 'passed' } : { status: 'skipped' },
         allPassed,
-        platform: window.__cindyBoot?.platform ?? navigator.platform,
+        platform: bootState.platform ?? navigator.platform,
       };
     },
     'localThemes.listSync': () => STATIC.localThemes,

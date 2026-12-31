@@ -412,6 +412,7 @@ export function createHostServer(input) {
   const cancelPendingAuth = () => authDrain ??= Promise.resolve().then(() => deps.cancelPendingAuth?.());
   const unsubscribeSessions = deps.webAuth.onSessionRevoke?.(caller => {
     deps.webDeviceLink?.revoke(caller);
+    if (deps.webDeviceLink && !deps.webDeviceLink.signedIn()) deps.authAccounts?.cancelAdd?.();
     deps.releaseAuthCaller?.(caller);
   });
   const unsubscribeWindowKey = deps.onNativeWindowKeyChange?.(() => {
@@ -946,6 +947,36 @@ export function createHostServer(input) {
               send(response, status, reply);
             },
           });
+          return;
+        }
+        if (url.pathname === '/api/auth/web-device-login') {
+          if (!deps.webDeviceLink || !deps.authAccounts) { send(response, 404, { error: 'not_found' }); return; }
+          if (!caller?.startsWith('web:') || request.headers.authorization || !request.headers.origin
+              || (request.headers['sec-fetch-site'] && request.headers['sec-fetch-site'] !== 'same-origin')
+              || !/^application\/json(?:;|$)/i.test(request.headers['content-type'] ?? '')) {
+            send(response, 403, { error: 'PERMISSION_DENIED', message: 'A paired browser is required' });
+            return;
+          }
+          if (deps.webDeviceLink.signedIn()) {
+            send(response, 403, { error: 'PERMISSION_DENIED', message: 'Already signed in' });
+            return;
+          }
+          if (stopping || ownerPaused || logoutFlight) {
+            send(response, 409, { error: 'PRECONDITION_FAILED', message: 'Host is unavailable' });
+            return;
+          }
+          const op = body?.op;
+          let reply;
+          if (op === 'state') reply = await deps.authAccounts.getLoginState();
+          else if (op === 'action') reply = await deps.authAccounts.dispatchLoginAction(body.action);
+          else if (op === 'captcha-url') reply = await deps.authAccounts.getCaptchaChallengeUrl();
+          else { send(response, 400, { error: 'INVALID_PARAMS' }); return; }
+          if (response.destroyed || response.writableEnded) return;
+          if (deps.webAuth.caller(request.headers.cookie) !== caller) {
+            send(response, 403, { error: 'PERMISSION_DENIED', message: 'Browser access expired' });
+            return;
+          }
+          send(response, 200, reply);
           return;
         }
         if (url.pathname.startsWith(HOST_IPC_PATH_PREFIX)) {
